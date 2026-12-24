@@ -3,106 +3,121 @@ package eu.kanade.tachiyomi.extension.zh.creativecomic
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import keiyoushi.utils.tryParse
-import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.text.SimpleDateFormat
 import java.util.Locale
+import java.util.TimeZone
 
 @Serializable
-class PopularResponseDto(val data: PopularDto)
+class CatalogPageDto(
+    val page: Int,
+    val totalPages: Int,
+    val items: List<CatalogItemDto>,
+)
 
 @Serializable
-class PopularDto(val total: Int, val data: List<MangaDto>)
-
-@Serializable
-class MangaDto(
-    private val id: Int,
-    private val name: String,
-    private val image1: String,
+class CatalogItemDto(
+    private val id: String,
+    private val title: String,
+    private val image: String? = null,
 ) {
     fun toSManga() = SManga.create().apply {
-        url = id.toString()
-        title = name
-        thumbnail_url = image1
+        url = id
+        title = this@CatalogItemDto.title.trim()
+        thumbnail_url = image
     }
 }
 
 @Serializable
-class DetailsResponseDto(val data: DetailsDto)
+class ComicListDto(val items: List<ComicDto>)
 
 @Serializable
-class DetailsDto(
-    private val name: String,
-    private val description: String,
-    private val image1: String,
-    private val author: List<AuthorDto>,
-    private val type: GenreDto,
-    private val tags: List<GenreDto>,
-    private val completed: Int,
+class ComicDto(
+    private val id: String,
+    private val title: String,
+    private val summary: String? = null,
+    private val cover: CoverDto? = null,
+    private val categories: List<NameDto> = emptyList(),
+    private val tags: List<NameDto> = emptyList(),
+    private val creators: List<NameDto> = emptyList(),
+    private val status: String? = null,
+    val updatedAt: String = "",
+    val chapters: List<ChapterDto> = emptyList(),
 ) {
+    fun matches(words: List<String>): Boolean {
+        val names = creators.map { it.name } + title
+        return words.all { word -> names.any { it.contains(word, ignoreCase = true) } }
+    }
+
     fun toSManga() = SManga.create().apply {
-        title = name
-        thumbnail_url = image1
-        author = this@DetailsDto.author.joinToString { it.name }
-        description = this@DetailsDto.description
-        genre = "${type.name}, ${tags.joinToString{ it.name }}"
-        status = if (completed == 1) SManga.COMPLETED else SManga.ONGOING
+        url = id
+        title = this@ComicDto.title.trim()
+        thumbnail_url = cover?.url
+        author = creators.joinToString { it.name }
+        description = summary?.replace("\r\n", "\n")?.trim()
+        genre = (categories + tags).map { it.name }.distinct().joinToString()
+        status = when (this@ComicDto.status) {
+            "serializing" -> SManga.ONGOING
+            "completed" -> SManga.COMPLETED
+            else -> SManga.UNKNOWN
+        }
     }
 }
 
 @Serializable
-class GenreDto(val name: String)
+class CoverDto(val url: String? = null)
 
 @Serializable
-class AuthorDto(val name: String)
-
-@Serializable
-class ChapterListResponseDto(val data: ChapterListDataDto)
-
-@Serializable
-class ChapterListDataDto(val chapters: List<ChapterDto>)
+class NameDto(val name: String)
 
 @Serializable
 class ChapterDto(
-    private val id: Int,
-    private val name: String,
-    @SerialName("vol_name") private val volName: String,
-    @SerialName("is_free") private val isFree: Int,
-    @SerialName("is_buy") private val isBuy: Int,
-    @SerialName("is_rent") private val isRent: Int,
-    @SerialName("sales_plan") private val salesPlan: Int,
-    @SerialName("online_at") private val onlineAt: String,
+    val id: String,
+    private val title: String? = null,
+    private val volumeName: String? = null,
+    private val number: Int,
+    private val publishedAt: String? = null,
+    private val access: AccessDto? = null,
 ) {
     fun toSChapter() = SChapter.create().apply {
-        url = id.toString()
+        url = id
         // Prepend lock emoji to name if locked
-        val isReadable = isFree == 1 || isBuy == 1 || isRent == 1 || salesPlan == 0
-        name = (if (isReadable) "" else "\uD83D\uDD12") + "$volName ${this@ChapterDto.name}"
-        date_upload = dateFormat.tryParse(onlineAt)
+        val isLocked = access != null && access.kind != "free"
+        val volume = volumeName?.trim().orEmpty().ifEmpty { "第 $number 話" }
+        name = (if (isLocked) LOCK else "") + "$volume ${title.orEmpty()}".trim()
+        date_upload = dateFormat.tryParse(publishedAt)
     }
 }
 
 @Serializable
-class PageListResponseDto(val data: PageListDataDto)
+class AccessDto(val kind: String)
 
 @Serializable
-class PageListDataDto(val chapter: PageListChapterDto)
+class SessionDto(
+    val pages: List<PageDto>,
+    val ticket: String,
+    val batch: BatchDto,
+)
 
 @Serializable
-class PageListChapterDto(val proportion: List<PageDto>)
+class PageDto(val id: Int, val sequence: Int)
 
 @Serializable
-class PageDto(val id: Int)
+class BatchDto(val images: List<ImageDto>, val validForMs: Long)
 
 @Serializable
-class ImageUrlResponseDto(val data: ImageUrlDto)
+class ImageDto(val id: Int, val url: String)
 
 @Serializable
-class ImageUrlDto(val key: String)
+class BatchRequestDto(val ticket: String, val start: Int)
+
+@Serializable
+class ErrorDto(val message: String)
+
+const val LOCK = "\uD83D\uDD12"
 
 private val dateFormat by lazy {
-    SimpleDateFormat("yyyy-MM-dd hh:mm:ss", Locale.ENGLISH)
+    SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ROOT).apply {
+        timeZone = TimeZone.getTimeZone("UTC")
+    }
 }
-
-@Serializable
-class JWTClaims(val exp: Int)
