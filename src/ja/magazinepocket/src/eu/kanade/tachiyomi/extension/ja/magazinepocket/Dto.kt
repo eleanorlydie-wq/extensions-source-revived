@@ -89,6 +89,16 @@ class WebTitle(
 )
 
 @Serializable
+class AccountResponse(
+    val account: Account,
+)
+
+@Serializable
+class Account(
+    @SerialName("user_id") val userId: Long,
+)
+
+@Serializable
 class ViewerApiResponse(
     @SerialName("page_list") val pageList: List<String>,
     @SerialName("scramble_seed") val scrambleSeed: String,

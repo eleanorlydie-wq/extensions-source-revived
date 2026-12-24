@@ -1,7 +1,7 @@
 ext {
     extName = 'Magazine Pocket'
     extClass = '.MagazinePocket'
-    extVersionCode = 12
+    extVersionCode = 13
     isNsfw = false
 }
 

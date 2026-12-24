@@ -46,6 +46,7 @@ class MagazinePocket :
     private val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT).apply { timeZone = jst }
     private val dateFormatLatest = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).apply { timeZone = jst }
     private val pageLimit = 25
+    private val clientIdPaths = setOf("/episode/list", "/web/episode/viewer")
     private val preferences: SharedPreferences by getPreferencesLazy()
 
     override fun headersBuilder() = super.headersBuilder()
@@ -55,7 +56,13 @@ class MagazinePocket :
     override val client = network.client.newBuilder()
         .addInterceptor(ImageInterceptor())
         .addInterceptor { chain ->
-            val request = chain.request()
+            val request = chain.request().let {
+                if (it.url.encodedPath in clientIdPaths) {
+                    it.newBuilder().header("X-Manga-Client-Id", getClientId()).build()
+                } else {
+                    it
+                }
+            }
             val response = chain.proceed(request)
             if (response.code == 400 && request.url.pathSegments.last().contains("viewer")) {
                 throw IOException("Log in via WebView and rent or purchase this chapter to read.")
@@ -269,6 +276,18 @@ class MagazinePocket :
             .add("x-manga-hash", hash)
             .build()
         return GET(url, newHeaders)
+    }
+
+    // The account's user_id when logged in, 0 when logged out
+    private fun getClientId(): String {
+        val url = "$apiUrl/account".toHttpUrl()
+        if (client.cookieJar.loadForRequest(url).isEmpty()) return "0"
+        return try {
+            client.newCall(hashedGet(url)).execute()
+                .parseAs<AccountResponse>().account.userId.toString()
+        } catch (_: Exception) {
+            "0"
+        }
     }
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
