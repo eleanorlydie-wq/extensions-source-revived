@@ -17,8 +17,10 @@ class SortFilter :
         "Trier par",
         arrayOf(
             "Dernière mise à jour" to "updated",
+            "Populaires" to "popular",
+            "Récemment ajoutés" to "new",
+            "Alphabétique (A-Z)" to "az",
             "Note" to "rating",
-            "Nombre de chapitres" to "chapters",
         ),
     )
 

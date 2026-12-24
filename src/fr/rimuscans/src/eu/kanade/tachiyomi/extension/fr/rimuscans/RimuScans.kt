@@ -28,7 +28,7 @@ class RimuScans :
 
     override val name = "Rimu Scans"
 
-    override val baseUrl = "https://rimuscan.fr"
+    override val baseUrl = "https://rimucomics.com"
 
     override val lang = "fr"
 
@@ -41,15 +41,21 @@ class RimuScans :
 
     // =============================== Popular ==============================
 
-    override fun popularMangaRequest(page: Int): Request = GET("$baseUrl/api/series?sort=rating&page=$page", headers)
+    override fun popularMangaRequest(page: Int): Request = GET("$baseUrl/api/series?sort=popular&page=$page", headers)
 
     override fun popularMangaParse(response: Response): MangasPage = seriesParse(response)
 
     // =============================== Latest ===============================
 
-    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/api/series?page=$page", headers)
+    // The API's "updated" order is bumped by page views, but the home page embeds every series with its
+    // newest chapters. Sorted here because the site puts promoted series first.
+    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/", headers)
 
-    override fun latestUpdatesParse(response: Response): MangasPage = seriesParse(response)
+    override fun latestUpdatesParse(response: Response): MangasPage {
+        val entries = response.asJsoup().extractNextJs<List<LatestEntryDto>>()
+            ?: throw Exception("Dernières sorties introuvables")
+        return MangasPage(entries.sortedByDescending { it.lastRelease }.map { it.toSManga(baseUrl) }, false)
+    }
 
     // =============================== Search ===============================
 
@@ -150,7 +156,7 @@ class RimuScans :
         val chapters = collectChapters(response.asJsoup())
         val chapter = chapters.firstOrNull { it.number == chapterNumber && it.images.isNotEmpty() }
             ?: chapters.firstOrNull { it.number == chapterNumber }
-            ?: throw Exception("Chapitre introuvable")
+            ?: throw Exception("Chapitre introuvable. S'il est premium, lisez-le sur le site.")
 
         if (chapter.images.isEmpty()) {
             if (chapter.type.equals("PREMIUM", ignoreCase = true)) {
