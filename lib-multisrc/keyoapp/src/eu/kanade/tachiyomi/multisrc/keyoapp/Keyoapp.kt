@@ -18,6 +18,9 @@ import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.tryParse
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
@@ -77,9 +80,9 @@ abstract class Keyoapp(
     open fun popularMangaNextPageSelector(): String? = null
 
     override fun popularMangaParse(response: Response): MangasPage {
-        runCatching { fetchGenres() }
+        launchFetchGenres()
         val document = response.asJsoup()
-        val mangas = document.select(popularMangaSelector()).map { popularMangaFromElement(it) }
+        val mangas = document.select(popularMangaSelector()).filterNot { it.isBlocked() }.map { popularMangaFromElement(it) }
         val hasNextPage = popularMangaNextPageSelector()?.let { document.selectFirst(it) } != null
         return MangasPage(mangas, hasNextPage)
     }
@@ -95,9 +98,9 @@ abstract class Keyoapp(
     open fun latestUpdatesNextPageSelector(): String? = null
 
     override fun latestUpdatesParse(response: Response): MangasPage {
-        runCatching { fetchGenres() }
+        launchFetchGenres()
         val document = response.asJsoup()
-        val mangas = document.select(latestUpdatesSelector()).map { latestUpdatesFromElement(it) }
+        val mangas = document.select(latestUpdatesSelector()).filterNot { it.isBlocked() }.map { latestUpdatesFromElement(it) }
         val hasNextPage = latestUpdatesNextPageSelector()?.let { document.selectFirst(it) } != null
         return MangasPage(mangas, hasNextPage)
     }
@@ -130,13 +133,14 @@ abstract class Keyoapp(
     open fun searchMangaNextPageSelector(): String? = null
 
     override fun searchMangaParse(response: Response): MangasPage {
-        runCatching { fetchGenres() }
+        launchFetchGenres()
         val document = response.asJsoup()
 
         val query = response.request.url.queryParameter("q") ?: ""
         val genres = response.request.url.queryParameterValues("genre").filterNotNull()
 
         val mangaList = document.select(searchMangaSelector())
+            .filterNot { it.isBlocked() }
             .filter { it.attr("title").contains(query, true) }
             .filter { entry ->
                 val entryGenres = runCatching {
@@ -180,6 +184,17 @@ abstract class Keyoapp(
         )
     }
 
+    private val scope = CoroutineScope(Dispatchers.IO)
+
+    /**
+     * Fetch the genres in the background, the list does not have to wait for them.
+     */
+    protected fun launchFetchGenres() {
+        scope.launch {
+            synchronized(scope) { runCatching { fetchGenres() } }
+        }
+    }
+
     /**
      * Fetch the genres from the source to be used in the filters.
      */
@@ -191,7 +206,7 @@ abstract class Keyoapp(
             }
 
             fetchGenresFailed = genres.isFailure
-            genresList = genres.getOrNull().orEmpty()
+            genresList = genres.getOrNull().orEmpty().filterNot { BLOCKED_CONTENT.containsMatchIn(it.name) }
             fetchGenresAttempts++
         }
     }
@@ -218,7 +233,7 @@ abstract class Keyoapp(
     protected open val typeSelector: String = "div:has(span:containsOwn(Type)) ~ div"
     protected open val dateSelector: String = ".text-xs"
 
-    override fun mangaDetailsParse(response: Response): SManga = mangaDetailsParse(response.asJsoup())
+    override fun mangaDetailsParse(response: Response): SManga = mangaDetailsParse(response.asJsoup()).also(::checkSeries)
 
     open fun mangaDetailsParse(document: Document): SManga = SManga.create().apply {
         title = document.selectFirst("div.grid > h1")!!.text()
@@ -241,10 +256,10 @@ abstract class Keyoapp(
         }.joinToString()
     }
 
-    protected fun Element?.parseStatus(): Int = when (this?.text()?.lowercase()) {
+    protected fun Element?.parseStatus(): Int = when (this?.text()?.substringBefore(' ')?.lowercase()) {
         "ongoing" -> SManga.ONGOING
         "dropped" -> SManga.CANCELLED
-        "paused" -> SManga.ON_HIATUS
+        "paused", "hiatus" -> SManga.ON_HIATUS
         "completed" -> SManga.COMPLETED
         else -> SManga.UNKNOWN
     }
@@ -252,7 +267,11 @@ abstract class Keyoapp(
     // ============================= Chapters ==============================
     protected open val paidChapterSelector: String = "img[alt~=Coin]"
 
-    override fun chapterListParse(response: Response): List<SChapter> = response.asJsoup().select(chapterListSelector()).map { chapterFromElement(it) }
+    override fun chapterListParse(response: Response): List<SChapter> {
+        val document = response.asJsoup()
+        checkSeries(mangaDetailsParse(document))
+        return document.select(chapterListSelector()).map { chapterFromElement(it) }
+    }
 
     open fun chapterListSelector(): String {
         if (!preferences.showPaidChapters) {
@@ -274,7 +293,7 @@ abstract class Keyoapp(
 
     // =============================== Pages ===============================
 
-    override fun pageListParse(response: Response): List<Page> = pageListParse(response.asJsoup())
+    override fun pageListParse(response: Response): List<Page> = pageListParse(response.asJsoup().also { checkContent(it.title()) })
 
     open fun pageListParse(document: Document): List<Page> {
         val cdnUrl = getCdnUrl(document)
@@ -310,6 +329,18 @@ abstract class Keyoapp(
 
     override fun imageUrlParse(response: Response): String = throw UnsupportedOperationException()
 
+    // ============================== Blocked ==============================
+
+    // Hard-coded and not configurable. The lists only show the title and at most a few genres,
+    // the series page has all of them.
+    protected fun Element.isBlocked(): Boolean = BLOCKED_CONTENT.containsMatchIn(outerHtml())
+
+    protected fun checkSeries(manga: SManga) = checkContent("${manga.title} ${manga.genre} ${manga.description}")
+
+    private fun checkContent(text: String) {
+        if (BLOCKED_CONTENT.containsMatchIn(text)) throw Exception("This title is blocked")
+    }
+
     // ============================= Utilities =============================
 
     // From mangathemesia
@@ -335,40 +366,25 @@ abstract class Keyoapp(
         dateFormat.tryParse(this)
     }
 
+    // parses: "2 weeks ago", "one day ago", "an hour ago" and the short form "3mos ago"
     private fun String.parseRelativeDate(): Long {
-        val now = Calendar.getInstance().apply {
+        val (amount, unit) = RELATIVE_DATE_REGEX.find(this)?.destructured ?: return 0L
+        val field = when (unit.lowercase()) {
+            "s", "sec", "secs", "second", "seconds" -> Calendar.SECOND
+            "m", "min", "mins", "minute", "minutes" -> Calendar.MINUTE
+            "h", "hr", "hrs", "hour", "hours" -> Calendar.HOUR
+            "d", "day", "days" -> Calendar.DAY_OF_YEAR
+            "w", "wk", "wks", "week", "weeks" -> Calendar.WEEK_OF_YEAR
+            "mo", "mos", "month", "months" -> Calendar.MONTH
+            "y", "yr", "yrs", "year", "years" -> Calendar.YEAR
+            else -> return 0L
+        }
+
+        return Calendar.getInstance().apply {
             set(Calendar.SECOND, 0)
             set(Calendar.MILLISECOND, 0)
-        }
-
-        val relativeDate = this.split(" ").firstOrNull()
-            ?.replace("one", "1")
-            ?.replace("a", "1")
-            ?.toIntOrNull()
-            ?: return 0L
-
-        when {
-            "second" in this -> now.add(Calendar.SECOND, -relativeDate)
-
-            // parse: 30 seconds ago
-            "minute" in this -> now.add(Calendar.MINUTE, -relativeDate)
-
-            // parses: "42 minutes ago"
-            "hour" in this -> now.add(Calendar.HOUR, -relativeDate)
-
-            // parses: "1 hour ago" and "2 hours ago"
-            "day" in this -> now.add(Calendar.DAY_OF_YEAR, -relativeDate)
-
-            // parses: "2 days ago"
-            "week" in this -> now.add(Calendar.WEEK_OF_YEAR, -relativeDate)
-
-            // parses: "2 weeks ago"
-            "month" in this -> now.add(Calendar.MONTH, -relativeDate)
-
-            // parses: "2 months ago"
-            "year" in this -> now.add(Calendar.YEAR, -relativeDate) // parse: "2 years ago"
-        }
-        return now.timeInMillis
+            add(field, -(amount.toIntOrNull() ?: 1))
+        }.timeInMillis
     }
 
     private fun selector(selector: String, contains: List<String>): String = contains.joinToString { selector.replace("%s", it) }
@@ -389,6 +405,8 @@ abstract class Keyoapp(
     companion object {
         private const val SHOW_PAID_CHAPTERS_PREF = "pref_show_paid_chap"
         private const val SHOW_PAID_CHAPTERS_DEFAULT = false
+        private val RELATIVE_DATE_REGEX = """\b(\d+|an?|one)\s*([a-z]+)\s+ago""".toRegex(RegexOption.IGNORE_CASE)
+        internal val BLOCKED_CONTENT = Regex("""\b(loli|lolis|lolicon|lolita|shota|shotas|shotacon|toddlercon|underage|shoujo kyouiku)\b""", RegexOption.IGNORE_CASE)
         val CDN_HOST_REGEX = """realUrl\s*=\s*`[^`]+//([^/]+)""".toRegex()
         val CDN_CLEAN_REGEX = """\$\{[^}]*\}""".toRegex()
         val IMG_REGEX = """url\(['"]?([^(['")])]+)""".toRegex()
