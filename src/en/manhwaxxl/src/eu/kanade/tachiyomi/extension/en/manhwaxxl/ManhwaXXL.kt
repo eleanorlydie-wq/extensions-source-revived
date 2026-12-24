@@ -14,6 +14,7 @@ import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.util.asJsoup
+import keiyoushi.utils.applicationContext
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
@@ -22,6 +23,8 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
+import java.util.concurrent.Executors
 
 class ManhwaXXL :
     HttpSource(),
@@ -49,10 +52,34 @@ class ManhwaXXL :
             }
         }
         val hasNextPage = document.selectFirst("a[title=Next]") != null
-        return MangasPage(mangas, hasNextPage)
+        return MangasPage(mangas.withoutBlocked(), hasNextPage)
     }
 
-    override fun latestUpdatesRequest(page: Int) = GET("$baseUrl/latest" + (if (page > 1) "/page/$page" else ""))
+    // The lists carry no genres, so each new title's own page is asked for them, once.
+    // A title that cannot be checked is left out and asked again next time.
+    private fun List<SManga>.withoutBlocked(): List<SManga> = this
+        .map { manga -> manga to checker.submit<Boolean> { isBlocked(manga.title) || isBlocked(genresOf(manga.url)) } }
+        .filterNot { (_, blocked) -> runCatching { blocked.get() }.getOrDefault(true) }
+        .map { it.first }
+
+    private val checker = Executors.newFixedThreadPool(4) { Thread(it, name).apply { isDaemon = true } }
+
+    private val savedGenres by lazy { applicationContext.getSharedPreferences("source_${id}_genres", 0x0000) }
+
+    private fun genresOf(titlePath: String): String = savedGenres.getString(titlePath, null)
+        ?: client.newCall(GET(baseUrl + titlePath, headers)).execute().use { it.asJsoup() }.genres()
+            .also { savedGenres.edit().putString(titlePath, it).apply() }
+
+    private fun Document.genres(): String = select(".genre-item").joinToString(" ") { "${it.text()} ${it.attr("href")}" }
+        .ifEmpty { throw Exception("This title has no genres, so it cannot be checked") }
+
+    private fun isBlocked(text: String) = BLOCKED_CONTENT.containsMatchIn(text)
+
+    private fun throwIfBlocked(text: String) {
+        if (isBlocked(text)) throw Exception("This title is blocked")
+    }
+
+    override fun latestUpdatesRequest(page: Int) = GET("$baseUrl/latest-updates" + (if (page > 1) "/page/$page" else ""))
 
     override fun latestUpdatesParse(response: Response) = popularMangaParse(response)
 
@@ -61,13 +88,13 @@ class ManhwaXXL :
             if (query.isNotEmpty()) {
                 addQueryParameter("s", query)
             } else {
-                val genreFilter = filters.firstInstanceOrNull<Filters>()
-                if (genreFilter != null) {
-                    val genreId = genreFilter.selectedId
-                    if (genreId.isNotEmpty()) {
-                        addPathSegment("genre")
-                        addPathSegment(genreId)
-                    }
+                val genreId = filters.firstInstanceOrNull<Filters>()?.selectedId.orEmpty()
+                if (genreId.isNotEmpty()) {
+                    addPathSegment("genre")
+                    addPathSegment(genreId)
+                } else {
+                    // The home page has no further pages
+                    addPathSegment("latest-updates")
                 }
             }
             if (page > 1) {
@@ -83,11 +110,12 @@ class ManhwaXXL :
 
     override fun mangaDetailsParse(response: Response): SManga {
         val document = response.asJsoup()
+        throwIfBlocked("${document.title()} ${document.genres()}")
         return SManga.create().apply {
             author = document.selectFirst("i[title=Artists] + span a")?.text()
             description = document.selectFirst("#synopsisText")?.text()
             genre = document.select(".genre-item").joinToString { it.text() }
-            status = when (document.selectFirst("i[title=Status]")?.text()?.lowercase()) {
+            status = when (document.selectFirst("span:has(> i[title=Status])")?.text()?.lowercase()) {
                 "completed" -> SManga.COMPLETED
                 "ongoing" -> SManga.ONGOING
                 else -> SManga.UNKNOWN
@@ -97,6 +125,7 @@ class ManhwaXXL :
 
     override fun chapterListParse(response: Response): List<SChapter> {
         val detailsDocument = response.asJsoup()
+        throwIfBlocked("${detailsDocument.title()} ${detailsDocument.genres()}")
         val mangaId = detailsDocument.selectFirst("#post_manga_id")?.attr("value")
             ?: throw Exception("Failed to get chapter id")
 
@@ -132,6 +161,11 @@ class ManhwaXXL :
 
     override fun pageListParse(response: Response): List<Page> {
         val document = response.asJsoup()
+        // /title/chapter-1.html belongs to /title.html
+        throwIfBlocked("${document.title()} ${genresOf("/${response.request.url.pathSegments.first()}.html")}")
+        if (document.selectFirst(".chapter-unlock-actions") != null) {
+            throw Exception("VIP chapter: log in and unlock it in WebView")
+        }
         return document.select(".page-image").mapIndexed { i, it ->
             Page(i, imageUrl = it.absUrl("src"))
         }
@@ -153,6 +187,9 @@ class ManhwaXXL :
     }
 
     companion object {
+        // Hard-coded and not configurable. Covers titles and genres only, so wrongly labelled titles can get through.
+        private val BLOCKED_CONTENT = Regex("""\b(loli(s|ta|tas|con|cons)?|shota(s|con|cons)?|toddler[ -]?con|kodomo|pre[ -]?teens?|under[ -]?aged?|shoujo[ -]?kyouiku)\b""", RegexOption.IGNORE_CASE)
+
         private const val HIDE_VIP_PREF = "hide_vip_chapters"
     }
 }
