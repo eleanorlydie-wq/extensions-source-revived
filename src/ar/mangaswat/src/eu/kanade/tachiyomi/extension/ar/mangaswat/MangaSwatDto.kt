@@ -16,6 +16,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.HttpUrl.Companion.toHttpUrl
 
 // used for author or artist
 @Serializable(with = PersonDtoSerializer::class)
@@ -46,7 +47,7 @@ internal class MangaDetailsDto(
     private val author: PersonDto? = null,
     private val artist: PersonDto? = null,
     private val genres: List<AttributesDto> = emptyList(),
-    private val status: AttributesDto,
+    private val status: StatusDto? = null,
     private val poster: PosterDto,
 ) {
     fun toSManga(): SManga = SManga.create().apply {
@@ -55,19 +56,24 @@ internal class MangaDetailsDto(
         author = this@MangaDetailsDto.author?.name
         artist = this@MangaDetailsDto.artist?.name
         genre = genres.joinToString { it.name }
-        status = when (this@MangaDetailsDto.status.name.lowercase()) {
-            "ongoing" -> SManga.ONGOING
-            "completed" -> SManga.COMPLETED
+        status = when (this@MangaDetailsDto.status?.id) {
+            79 -> SManga.ONGOING
+            80 -> SManga.COMPLETED
+            81 -> SManga.ON_HIATUS
             else -> SManga.UNKNOWN
         }
         thumbnail_url = poster.mediumUrl
     }
 }
 
-// used for genre and status.
 @Serializable
 internal class AttributesDto(
     internal val name: String,
+)
+
+@Serializable
+internal class StatusDto(
+    internal val id: Int,
 )
 
 @Serializable
@@ -95,8 +101,10 @@ internal class LatestMangaDto(
 
 @Serializable
 internal class PosterDto(
-    @SerialName("medium") internal val mediumUrl: String,
-)
+    @SerialName("medium") private val medium: String? = null,
+) {
+    internal val mediumUrl get() = medium?.toApiHost()
+}
 
 @Serializable
 internal class ChapterListResponse(
@@ -131,3 +139,6 @@ internal class PageDto(
     internal val image: String,
     internal val order: Int,
 )
+
+// Cached API answers can carry the website's host, which refuses these requests
+internal fun String.toApiHost(): String = toHttpUrl().newBuilder().host(MangaSwat.API_HOST).build().toString()

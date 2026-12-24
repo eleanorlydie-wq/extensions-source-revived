@@ -4,6 +4,7 @@ import android.widget.Toast
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.source.ConfigurableSource
+import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.MangasPage
 import eu.kanade.tachiyomi.source.model.Page
@@ -37,7 +38,7 @@ class MangaSwat :
 
     private val preferences by getPreferencesLazy()
 
-    private val apiBaseUrl = "https://meshmanga.com/v2/api/v2"
+    private val apiBaseUrl = "https://$API_HOST/v2/api/v2"
 
     override val versionId = 2
 
@@ -52,7 +53,7 @@ class MangaSwat :
 
     override val client = super.client.newBuilder()
         .addInterceptor(::tokenInterceptor)
-        .rateLimit(1)
+        .rateLimit(1) { it.pathSegments.getOrNull(1) == "api" }
         .build()
 
     // From Akuma - CSRF token
@@ -122,7 +123,7 @@ class MangaSwat :
     // Latest
 
     override fun latestUpdatesRequest(page: Int): Request {
-        val url = "$apiBaseUrl/series/releases".toHttpUrl().newBuilder()
+        val url = "$apiBaseUrl/series/releases/".toHttpUrl().newBuilder()
             .addQueryParameter("page_size", "20")
             .addQueryParameter("page", page.toString())
             .build()
@@ -146,16 +147,29 @@ class MangaSwat :
             return GET(url, apiHeaders)
         }
 
-        return popularMangaRequest(page)
+        val url = "$apiBaseUrl/series/".toHttpUrl().newBuilder().apply {
+            filters.filterIsInstance<UrlFilter>().forEach { it.addToUrl(this) }
+            addQueryParameter("page", page.toString())
+        }.build()
+        return GET(url, apiHeaders)
     }
 
     override fun searchMangaParse(response: Response) = latestUpdatesParse(response)
+
+    override fun getFilterList() = FilterList(
+        Filter.Header("لا تعمل الفلاتر مع البحث بالاسم"),
+        SortFilter(),
+        TypeFilter(),
+        StatusFilter(),
+        GenreFilter(),
+    )
 
     // Details
 
     override fun mangaDetailsRequest(manga: SManga): Request {
         val url = "$apiBaseUrl/series/".toHttpUrl().newBuilder()
             .addPathSegment(manga.url)
+            .addPathSegment("")
             .build()
         return GET(url, apiHeaders)
     }
@@ -167,8 +181,9 @@ class MangaSwat :
     override fun getMangaUrl(manga: SManga): String = "$baseUrl/series/${manga.url}"
 
     override fun chapterListRequest(manga: SManga): Request {
-        val url = "$apiBaseUrl/chapters/".toHttpUrl().newBuilder()
-            .addQueryParameter("serie", manga.url)
+        val url = "$apiBaseUrl/series/".toHttpUrl().newBuilder()
+            .addPathSegment(manga.url)
+            .addPathSegments("chapters/")
             .addQueryParameter("order_by", "-order")
             .addQueryParameter("page_size", "200")
             .build()
@@ -182,7 +197,7 @@ class MangaSwat :
 
         var nextPage = data.next
         while (nextPage != null) {
-            val nextResponse = client.newCall(GET(nextPage, response.request.headers)).execute()
+            val nextResponse = client.newCall(GET(nextPage.toApiHost(), response.request.headers)).execute()
             data = nextResponse.parseAs<ChapterListResponse>()
             chapters.addAll(data.results.map { it.toSChapter() })
             nextPage = data.next
@@ -198,6 +213,7 @@ class MangaSwat :
     override fun pageListRequest(chapter: SChapter): Request {
         val url = "$apiBaseUrl/chapters/".toHttpUrl().newBuilder()
             .addPathSegment(chapter.url.getMangaId())
+            .addPathSegment("")
             .build()
         return GET(url, apiHeaders)
     }
@@ -205,7 +221,7 @@ class MangaSwat :
     override fun pageListParse(response: Response): List<Page> {
         val chapter = response.parseAs<PageListResponse>()
         return chapter.images.map {
-            Page(it.order, imageUrl = it.image)
+            Page(it.order, imageUrl = it.image.toApiHost())
         }
     }
 
@@ -214,6 +230,7 @@ class MangaSwat :
     // Preference
 
     companion object {
+        internal const val API_HOST = "appswat.com"
         internal val apiDateFormat by lazy {
             SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.ROOT).apply {
                 timeZone = TimeZone.getTimeZone("UTC")
