@@ -22,9 +22,12 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.jsoup.Jsoup
+import rx.Observable
+import java.text.Normalizer
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
 class Seikowo : HttpSource() {
@@ -52,6 +55,9 @@ class Seikowo : HttpSource() {
 
     private var cachedCatalogueEntries: List<CatalogueEntry> = emptyList()
     private var cachedCatalogueEntriesAt = 0L
+
+    // Post path to "is blocked", for the places where the site does not send the labels of a post
+    private val blockedPosts = ConcurrentHashMap<String, Boolean>()
 
     private val contentTypeJson = "application/json; charset=utf-8".toMediaType()
 
@@ -86,6 +92,7 @@ class Seikowo : HttpSource() {
                 val url = match.groupValues[2]
                 val thumbnail = match.groupValues[3].ifBlank { null }
                 val relativeUrl = toRelativeUrl(url) ?: return@mapNotNull null
+                if (isBlocked(title) || isBlockedPost(relativeUrl) != false) return@mapNotNull null
 
                 SManga.create().apply {
                     this.url = relativeUrl
@@ -136,35 +143,14 @@ class Seikowo : HttpSource() {
         GenreFilter(),
     )
 
-    override fun searchMangaRequest(page: Int, query: String, filters: FilterList): Request {
+    override fun fetchSearchManga(page: Int, query: String, filters: FilterList): Observable<MangasPage> = Observable.fromCallable {
+        searchCatalogue(page, query.trim(), filters)
+    }
+
+    private fun searchCatalogue(page: Int, query: String, filters: FilterList): MangasPage {
         val status = filters.firstInstanceOrNull<StatusFilter>()?.selectedValue
         val sort = filters.firstInstanceOrNull<SortByFilter>()?.selectedValue ?: "updated"
         val genre = filters.firstInstanceOrNull<GenreFilter>()?.selectedValue
-
-        val url = feedUrlBuilder()
-            .addQueryParameter("max-results", "1")
-            .addQueryParameter("start-index", "1")
-            .addQueryParameter("page", page.toString())
-            .addQueryParameter("keyword", query)
-            .addQueryParameter("sort", sort)
-            .apply {
-                status?.let { addQueryParameter("status", it) }
-                genre?.let { addQueryParameter("genre", it) }
-            }
-            .build()
-
-        return GET(url, headers)
-    }
-
-    override fun searchMangaParse(response: Response): MangasPage {
-        val requestUrl = response.request.url
-        val page = requestUrl.queryParameter("page")?.toIntOrNull() ?: 1
-        val query = requestUrl.queryParameter("keyword").orEmpty()
-        val status = requestUrl.queryParameter("status")
-        val sort = requestUrl.queryParameter("sort") ?: "updated"
-        val genre = requestUrl.queryParameter("genre")
-
-        response.close()
 
         val filtered = getCatalogueEntries()
             .asSequence()
@@ -202,6 +188,10 @@ class Seikowo : HttpSource() {
         return MangasPage(mangas, toIndex < filtered.size)
     }
 
+    override fun searchMangaRequest(page: Int, query: String, filters: FilterList): Request = throw UnsupportedOperationException()
+
+    override fun searchMangaParse(response: Response): MangasPage = throw UnsupportedOperationException()
+
     @Synchronized
     private fun getCatalogueEntries(): List<CatalogueEntry> {
         val now = System.currentTimeMillis()
@@ -209,7 +199,7 @@ class Seikowo : HttpSource() {
             return cachedCatalogueEntries
         }
 
-        val feedBatchSize = 20
+        val feedBatchSize = 150
         val entries = mutableListOf<CatalogueEntry>()
         var startIndex = 1
 
@@ -221,13 +211,13 @@ class Seikowo : HttpSource() {
 
             val feed = client.newCall(GET(url, headers)).execute().parseAs<FeedResponseDto>().feed
             val batch = feed.entry.orEmpty()
+            if (batch.isEmpty()) break
 
             entries += batch.mapNotNull(::toCatalogueEntry)
 
-            if (batch.size < feedBatchSize) break
-
-            startIndex += feedBatchSize
-            if (startIndex > 5_001) break
+            startIndex += batch.size
+            val total = feed.totalResults?.value?.toIntOrNull() ?: 0
+            if (startIndex > minOf(total, 5_000)) break
         }
 
         cachedCatalogueEntries = entries
@@ -238,15 +228,31 @@ class Seikowo : HttpSource() {
 
     // ============================== Details ===============================
 
-    override fun mangaDetailsParse(response: Response): SManga {
-        val body = response.body.string()
-        val postId = postIdRegex.find(body)?.groupValues?.getOrNull(1)
-            ?: postIdFallbackRegex.find(body)?.groupValues?.getOrNull(1)
-            ?: throw Exception("Cannot find post ID")
+    override fun getMangaUrl(manga: SManga): String = "$baseUrl${manga.url}"
 
-        val entry = fetchFeedEntry(postId)
+    override fun mangaDetailsRequest(manga: SManga): Request = postRequest(manga.url)
+
+    // The feed finds a post by its path, without loading the much larger page
+    private fun postRequest(relativeUrl: String): Request {
+        val url = "$baseUrl/feeds/posts/default".toHttpUrl().newBuilder()
+            .addQueryParameter("alt", "json")
+            .addQueryParameter("path", "$baseUrl$relativeUrl".toHttpUrl().encodedPath)
+            .build()
+
+        return GET(url, headers)
+    }
+
+    private fun parsePost(response: Response): Pair<FeedEntryDto, SeriesMetadataDto> {
+        val entry = response.parseAs<FeedResponseDto>().feed.entry?.firstOrNull()
+            ?: throw Exception("Cannot find post")
         val metadata = parseMetadata(entry.content?.value)
-            ?: throw Exception("Cannot find metadata")
+        if (isBlocked(entry, metadata)) throw Exception(BLOCKED_MESSAGE)
+
+        return entry to (metadata ?: throw Exception("Cannot find metadata"))
+    }
+
+    override fun mangaDetailsParse(response: Response): SManga {
+        val (entry, metadata) = parsePost(response)
 
         val title = metadata.title
 
@@ -256,23 +262,27 @@ class Seikowo : HttpSource() {
             artist = metadata.artist?.let(::decodeHtmlEntities)
             description = metadata.description?.let(::decodeHtmlEntities)
             thumbnail_url = metadata.coverImage
-            status = SManga.UNKNOWN
-            genre = metadata.tags?.joinToString(", ")?.let(::decodeHtmlEntities)
+            status = when (statusTerm(entry, metadata)) {
+                "Status_Completed" -> SManga.COMPLETED
+                "Status_Ongoing" -> SManga.ONGOING
+                else -> SManga.UNKNOWN
+            }
+            genre = genreTerms(entry, metadata)
+                .distinctBy { it.lowercase(Locale.ROOT) }
+                .joinToString()
         }
     }
 
+    override fun chapterListRequest(manga: SManga): Request = mangaDetailsRequest(manga)
+
     override fun chapterListParse(response: Response): List<SChapter> {
-        val body = response.body.string()
-        val postId = postIdRegex.find(body)?.groupValues?.getOrNull(1)
-            ?: postIdFallbackRegex.find(body)?.groupValues?.getOrNull(1)
-            ?: throw Exception("Cannot find post ID")
+        val (entry, metadata) = parsePost(response)
 
-        val entry = fetchFeedEntry(postId)
-        val metadata = parseMetadata(entry.content?.value)
-            ?: throw Exception("Cannot find metadata")
-
+        // Older posts have no series_id; it is always the same as the post ID.
         val seriesId = metadata.seriesId
-        val sourcePath = response.request.url.encodedPath
+            ?: entry.id?.value?.substringAfterLast("post-")
+            ?: throw Exception("Cannot find post ID")
+        val sourcePath = response.request.url.queryParameter("path")!!
 
         return metadata.chapters
             .orEmpty()
@@ -308,24 +318,40 @@ class Seikowo : HttpSource() {
             }
     }
 
-    private fun fetchFeedEntry(postId: String): FeedEntryDto {
-        val url = "$baseUrl/feeds/posts/default/$postId".toHttpUrl().newBuilder()
-            .addQueryParameter("alt", "json")
-            .build()
-
-        return client.newCall(GET(url, headers)).execute().parseAs<FeedEntryResponseDto>().entry
-    }
-
     // ============================== Pages =================================
 
+    override fun getChapterUrl(chapter: SChapter): String = "$baseUrl${chapter.url}"
+
+    // Chapters that are already in the library or in the history come here without details or chapter list
+    override fun fetchPageList(chapter: SChapter): Observable<List<Page>> = Observable.fromCallable {
+        val blocked = isBlockedPost(chapter.url) ?: throw Exception("Cannot find post")
+        if (blocked) throw Exception(BLOCKED_MESSAGE)
+    }.flatMap { super.fetchPageList(chapter) }
+
+    override fun pageListRequest(chapter: SChapter): Request {
+        val chapterUrl = getChapterUrl(chapter).toHttpUrl()
+        val chapterNumber = chapterUrl.queryParameter("ch") ?: throw Exception("Missing chapter number")
+        val seriesId = chapterUrl.queryParameter("sid") ?: throw Exception("Missing series ID")
+
+        val payload = WorkerListRequestDto(
+            action = "list",
+            labels = listOf("Data_Node", "Parent_$seriesId"),
+            maxResults = 50,
+            fetchFields = "items(id,content)",
+            blogId = WORKER_BLOG_ID,
+        )
+
+        return POST(
+            "$WORKER_API_URL#$chapterNumber",
+            jsonHeaders(),
+            payload.toJsonString().toRequestBody(contentTypeJson),
+        )
+    }
+
     override fun pageListParse(response: Response): List<Page> {
-        val requestUrl = response.request.url
-        val chapterNumber = requestUrl.queryParameter("ch") ?: throw Exception("Missing chapter number")
-        val seriesId = requestUrl.queryParameter("sid") ?: throw Exception("Missing series ID")
+        val chapterNumber = response.request.url.fragment!!
 
-        response.close()
-
-        val chapters = fetchWorkerPosts(seriesId)
+        val chapters = parseWorkerPosts(response)
             .flatMap { post -> parseDecryptedChapters(post.content) }
 
         val targetChapter = chapters
@@ -369,22 +395,8 @@ class Seikowo : HttpSource() {
             ?: runCatching { decrypted.parseAs<NodeChapterContainerDto>().chapters.orEmpty() }.getOrDefault(emptyList())
     }
 
-    private fun fetchWorkerPosts(seriesId: String): List<WorkerPostDto> {
-        val listPayload = WorkerListRequestDto(
-            action = "list",
-            labels = listOf("Data_Node", "Parent_$seriesId"),
-            maxResults = 50,
-            fetchFields = "items(id,content)",
-            blogId = WORKER_BLOG_ID,
-        )
-
-        val listRequest = POST(
-            WORKER_API_URL,
-            jsonHeaders(),
-            listPayload.toJsonString().toRequestBody(contentTypeJson),
-        )
-
-        val items = client.newCall(listRequest).execute().parseAs<WorkerListResponseDto>().items.orEmpty()
+    private fun parseWorkerPosts(response: Response): List<WorkerPostDto> {
+        val items = response.parseAs<WorkerListResponseDto>().items.orEmpty()
 
         if (items.none { it.content.isNullOrBlank() }) {
             return items
@@ -419,10 +431,42 @@ class Seikowo : HttpSource() {
         }.getOrNull()
     }
 
+    // =============================== Block ================================
+
+    // Hard-coded and not configurable. It only sees texts, so a post without such a label or word gets through.
+    private fun isBlocked(entry: FeedEntryDto, metadata: SeriesMetadataDto?): Boolean {
+        val texts = entry.category.orEmpty().map { it.term } +
+            metadata?.tags.orEmpty() +
+            listOf(entry.title?.value, metadata?.title, metadata?.description)
+
+        val blocked = isBlocked(decodeHtmlEntities(texts.filterNotNull().joinToString(" | ")))
+        entry.link.orEmpty()
+            .firstOrNull { it.rel == "alternate" }
+            ?.href?.toHttpUrlOrNull()
+            ?.let { blockedPosts[it.encodedPath] = blocked }
+
+        return blocked
+    }
+
+    private fun isBlocked(text: String): Boolean = BLOCKED_CONTENT.containsMatchIn(Normalizer.normalize(text, Normalizer.Form.NFC).lowercase(Locale.ROOT))
+
+    /** Looks the post up when its labels were not seen yet. Null when the site does not know the post. */
+    private fun isBlockedPost(relativeUrl: String): Boolean? {
+        val path = "$baseUrl$relativeUrl".toHttpUrl().encodedPath
+        blockedPosts[path]?.let { return it }
+
+        val entry = client.newCall(postRequest(relativeUrl)).execute()
+            .parseAs<FeedResponseDto>().feed.entry?.firstOrNull()
+            ?: return null
+
+        return isBlocked(entry, parseMetadata(entry.content?.value)).also { blockedPosts[path] = it }
+    }
+
     // ============================== Helpers ===============================
 
     private fun toCatalogueEntry(entry: FeedEntryDto): CatalogueEntry? {
         val metadata = parseMetadata(entry.content?.value) ?: return null
+        if (isBlocked(entry, metadata)) return null
         val title = metadata.title
 
         val absoluteUrl = entry.link
@@ -476,7 +520,11 @@ class Seikowo : HttpSource() {
         val fromLabels = entry.category
             .orEmpty()
             .mapNotNull { it.term }
-            .map { it.trim() }
+
+        val fromMetadata = metadata.tags.orEmpty()
+
+        return (fromLabels + fromMetadata)
+            .map { decodeHtmlEntities(it).trim() }
             .filterNot { term ->
                 term.startsWith("ID_") ||
                     term.startsWith("Type_") ||
@@ -484,11 +532,6 @@ class Seikowo : HttpSource() {
                     term.equals("Data_Node", ignoreCase = true) ||
                     term.startsWith("Parent_")
             }
-
-        val fromMetadata = metadata.tags.orEmpty()
-
-        return (fromLabels + fromMetadata)
-            .map(::decodeHtmlEntities)
             .toSet()
     }
 
@@ -568,6 +611,13 @@ class Seikowo : HttpSource() {
     }
 
     companion object {
+        private const val BLOCKED_MESSAGE = "This title is blocked"
+
+        // Matched against lower case text. The last two are Vietnamese.
+        private val BLOCKED_CONTENT = Regex(
+            """(?<!\p{L})(?:loli\p{L}*|shotas?|shota[ck]ons?|toddlercon|under[- ]?aged?|shoujo kyouiku|pa?edo(?:s|phil\p{L}*)?|ấu dâm|vị thành niên)(?!\p{L})""",
+        )
+
         private const val WORKER_API_URL = "https://seikowo.shimakazevn.workers.dev/api/v1/posts"
         private const val WORKER_BLOG_ID = "5099059547407963215"
 
@@ -588,16 +638,6 @@ class Seikowo : HttpSource() {
 
         private val securePayloadRegex = Regex(
             """<[^>]+id=["'](?:post-metadata-secure|seikowo-data-node)["'][^>]*>([\s\S]*?)</(?:script|div)>""",
-            RegexOption.IGNORE_CASE,
-        )
-
-        private val postIdRegex = Regex(
-            """window\.__POSTS__\s*=\s*JSON\.stringify\(\{\s*id:\s*"(\d+)""",
-            RegexOption.IGNORE_CASE,
-        )
-
-        private val postIdFallbackRegex = Regex(
-            """'postId':\s*'(\d+)'""",
             RegexOption.IGNORE_CASE,
         )
 

@@ -60,14 +60,9 @@ class ValueContainerDto(
 )
 
 @Serializable
-class FeedEntryResponseDto(
-    val entry: FeedEntryDto,
-)
-
-@Serializable
 class SeriesMetadataDto(
     @SerialName("series_id")
-    val seriesId: String,
+    val seriesId: String? = null,
     val title: String,
     val author: String? = null,
     val artist: String? = null,
