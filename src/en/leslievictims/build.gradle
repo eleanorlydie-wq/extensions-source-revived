@@ -1,7 +1,7 @@
 ext {
     extName = 'Leslie&Victims'
     extClass = '.LeslieAndVictims'
-    extVersionCode = 1
+    extVersionCode = 2
     isNsfw = false
 }
 

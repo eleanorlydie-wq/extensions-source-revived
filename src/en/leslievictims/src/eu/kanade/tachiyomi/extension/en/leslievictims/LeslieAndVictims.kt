@@ -29,7 +29,7 @@ class LeslieAndVictims : HttpSource() {
 
     // ============================== Popular ===============================
 
-    override fun popularMangaRequest(page: Int): Request = GET("$baseUrl/api/library", headers)
+    override fun popularMangaRequest(page: Int): Request = GET("$baseUrl/manga.json", headers)
 
     override fun popularMangaParse(response: Response): MangasPage {
         val mangas = response.parseAs<List<LibraryEntry>>().map { it.toSManga(baseUrl) }
@@ -44,7 +44,7 @@ class LeslieAndVictims : HttpSource() {
 
     // =============================== Search ===============================
 
-    override fun searchMangaRequest(page: Int, query: String, filters: FilterList): Request = GET("$baseUrl/api/library#$query", headers)
+    override fun searchMangaRequest(page: Int, query: String, filters: FilterList): Request = GET("$baseUrl/manga.json#$query", headers)
 
     override fun searchMangaParse(response: Response): MangasPage {
         val query = response.request.url.fragment ?: ""
@@ -78,7 +78,7 @@ class LeslieAndVictims : HttpSource() {
             ?: throw Exception("Missing series ID in chapter URL")
         val chId = url.queryParameter("ch")
             ?: throw Exception("Missing chapter ID in chapter URL")
-        return GET("$baseUrl/api/library#$seriesId|$chId", headers)
+        return GET("$baseUrl/manga.json#$seriesId|$chId", headers)
     }
 
     override fun pageListParse(response: Response): List<Page> {
@@ -105,43 +105,19 @@ class LeslieAndVictims : HttpSource() {
                         Page(i - 1, imageUrl = "$rootUrl/${i.toString().padStart(2, '0')}.webp")
                     }
                 }
-                else -> emptyList()
+                else -> throw Exception("Unknown chapter type: ${chapterRoot.mode}")
             }
         }
 
-        val baseImgUrl = baseUrl.toHttpUrl().newBuilder()
+        val chapterUrl = baseUrl.toHttpUrl().newBuilder()
             .addPathSegment("content")
             .addPathSegment(seriesId)
             .addPathSegment(chId)
             .build()
 
-        val pages = mutableListOf<Page>()
-        var pageNum = 1
-        while (pageNum <= 150) {
-            val imgUrl = baseImgUrl.newBuilder()
-                .addPathSegment("${pageNum.toString().padStart(2, '0')}.webp")
-                .build()
-                .toString()
-
-            val checkReq = Request.Builder()
-                .url(imgUrl)
-                .head()
-                .headers(headers)
-                .build()
-
-            val (isSuccess, contentType) = client.newCall(checkReq).execute().use { res ->
-                res.isSuccessful to (res.header("Content-Type") ?: "")
-            }
-
-            if (isSuccess && contentType.startsWith("image")) {
-                pages.add(Page(pageNum - 1, imageUrl = imgUrl))
-                pageNum++
-            } else {
-                break
-            }
+        return entry.getChapterFiles(chId).mapIndexed { i, file ->
+            Page(i, imageUrl = chapterUrl.newBuilder().addPathSegment(file).build().toString())
         }
-
-        return pages
     }
 
     override fun imageUrlParse(response: Response): String = throw UnsupportedOperationException()
@@ -151,7 +127,7 @@ class LeslieAndVictims : HttpSource() {
     private fun libraryRequestForManga(manga: SManga): Request {
         val seriesId = (baseUrl + manga.url).toHttpUrl().queryParameter("series")
             ?: throw Exception("Invalid manga URL")
-        return GET("$baseUrl/api/library#$seriesId", headers)
+        return GET("$baseUrl/manga.json#$seriesId", headers)
     }
 
     private fun findEntry(response: Response): LibraryEntry {
