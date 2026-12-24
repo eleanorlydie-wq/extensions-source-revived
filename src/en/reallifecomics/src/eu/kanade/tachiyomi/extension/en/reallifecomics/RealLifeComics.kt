@@ -76,6 +76,7 @@ class RealLifeComics : HttpSource() {
         .mapIndexed { index, chapter ->
             chapter.apply { chapter_number = index.toFloat() }
         }
+        .reversed()
 
     private fun chapterFromElement(element: Element): SChapter = SChapter.create().apply {
         url = element.attr("href")
@@ -83,7 +84,7 @@ class RealLifeComics : HttpSource() {
         // entries between 1999-2014 do not have dates in the link
         // but all entries are placed in a calendar class which has the month & year as heading
         // figure out a date using the calendar
-        val monthYear = element.closest(".calendar")?.previousElementSibling()?.text().orEmpty()
+        val monthYear = element.closest(".calendar")?.parent()?.selectFirst("h4.month")?.text().orEmpty()
 
         val date = "$monthYear ${element.text()}".trim()
         val time = dateFormat.tryParse(date)
