@@ -1,7 +1,7 @@
 ext {
     extName = 'XGMN'
     extClass = '.XGMN'
-    extVersionCode = 3
+    extVersionCode = 4
     isNsfw = true
 }
 

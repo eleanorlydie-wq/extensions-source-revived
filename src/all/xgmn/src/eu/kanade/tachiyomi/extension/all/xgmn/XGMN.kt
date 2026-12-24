@@ -10,11 +10,13 @@ import eu.kanade.tachiyomi.source.model.UpdateStrategy
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.utils.tryParse
+import okhttp3.CacheControl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.Response
 import java.text.SimpleDateFormat
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 class XGMN : HttpSource() {
     override val baseUrl get() = redirectUrl ?: "http://xgmn8.vip"
@@ -23,10 +25,26 @@ class XGMN : HttpSource() {
     override val supportsLatest = true
     private var redirectUrl: String? = null
 
+    // The site's cache keeps one copy per address, compressed the way the first visitor asked for.
+    // That is often zstd, which is then sent to everyone and can't be read here.
+    // An address of our own only ever gets the encodings we accept.
+    override val client = network.client.newBuilder()
+        .addInterceptor { chain ->
+            val request = chain.request()
+            val url = request.url
+            if (url.query == null && (url.encodedPath.endsWith(".html") || url.encodedPath.endsWith("/"))) {
+                chain.proceed(request.newBuilder().url(url.newBuilder().query("app").build()).build())
+            } else {
+                chain.proceed(request)
+            }
+        }
+        .build()
+
     companion object {
         val ID_REGEX = Regex("\\d+(?=\\.html)")
         val PAGE_SIZE_REGEX = Regex("\\d+(?=P)")
         val DATE_FORMAT = SimpleDateFormat("yyyy.MM.dd", Locale.CHINA)
+        val PAGE_CACHE = CacheControl.Builder().maxStale(10, TimeUnit.MINUTES).build()
     }
 
     private fun getUrlWithoutDomain(url: String): String {
@@ -46,7 +64,8 @@ class XGMN : HttpSource() {
                 SManga.create().apply {
                     thumbnail_url = it.selectFirst("img")?.absUrl("src")
                     it.selectFirst("a")!!.let {
-                        title = it.attr("title")
+                        // The title attribute isn't quoted, so it ends at the first space
+                        title = it.selectFirst(".r_title")?.text() ?: it.attr("title")
                         setUrlWithoutDomain(it.absUrl("href"))
                     }
                 }
@@ -68,20 +87,20 @@ class XGMN : HttpSource() {
     override fun searchMangaRequest(page: Int, query: String, filters: FilterList): Request {
         val url = baseUrl.toHttpUrl().newBuilder()
         if (query.isNotBlank()) {
-            url.addPathSegments("/plus/search/index.asp")
+            url.addPathSegments("plus/search/index.asp")
                 .addQueryParameter("keyword", query)
                 .addQueryParameter("p", page.toString())
         } else {
             url.addPathSegments(filters.first().toString())
             if (page > 1) url.addPathSegment("page_$page.html")
         }
-        return GET(url.build())
+        return GET(url.build(), headers)
     }
 
     override fun searchMangaParse(response: Response) = if (response.request.url.pathSegments.contains("search")) {
         val doc = response.asJsoup()
         redirectUrl = redirectUrl ?: doc.location().toHttpUrl().let { "${it.scheme}://${it.host}" }
-        val current = doc.selectFirst(".current")!!.text().toInt()
+        val current = doc.selectFirst(".current")?.text()?.toIntOrNull() ?: 1
         MangasPage(
             doc.select(".node > p > a").map {
                 SManga.create().apply {
@@ -139,8 +158,14 @@ class XGMN : HttpSource() {
 
     // Image
 
+    // Several images share one html page, so a copy read moments ago is good enough.
+    // The cache keeps a copy per fragment, so the position is sent along as a tag instead.
+    override fun imageUrlRequest(page: Page) = GET(page.url.substringBefore('#'), headers, PAGE_CACHE).newBuilder()
+        .tag(String::class.java, page.url.substringAfter('#'))
+        .build()
+
     override fun imageUrlParse(response: Response): String {
-        val seq = response.request.url.fragment!!
+        val seq = response.request.tag(String::class.java)!!
         val url = response.asJsoup()
             .selectXpath("//*[contains(@class,'article-content')]/p[@*[contains(.,'center')]]/img[position()=$seq]")
             .first() ?: throw Exception("没找到图片")
