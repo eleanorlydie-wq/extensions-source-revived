@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.extension.en.webcomics
 
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
@@ -14,7 +15,15 @@ import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.lib.randomua.addRandomUAPreference
 import keiyoushi.lib.randomua.setRandomUserAgent
 import keiyoushi.network.rateLimit
+import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
+import keiyoushi.utils.toJsonRequestBody
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.Response
@@ -29,6 +38,8 @@ class Webcomics :
 
     private val apiUrl = "https://popeye.${baseUrl.substringAfterLast("/")}/api"
 
+    private val webApiUrl = "https://official-website-api.${baseUrl.substringAfterLast("/")}/api/web/v4/book"
+
     override val lang = "en"
 
     override val supportsLatest = true
@@ -37,60 +48,42 @@ class Webcomics :
         .setRandomUserAgent()
         .set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
 
+    private val webApiHeaders by lazy {
+        headersBuilder()
+            .set("Accept", "application/json, text/plain, */*")
+            .set("Origin", baseUrl)
+            .set("Referer", "$baseUrl/")
+            .set("lang", "0") // English
+            .build()
+    }
+
     override val client = network.client.newBuilder()
-        .addInterceptor { chain ->
-            val request = chain.request()
-            if (request.isSearchRequest()) {
-                val ua = getDesktopUA()
-
-                val newHeaders = request.headers.newBuilder()
-                    .set("User-Agent", ua.desktop.random())
-                    .build()
-
-                val newRequest = request.newBuilder()
-                    .headers(newHeaders)
-                    .build()
-                return@addInterceptor chain.proceed(newRequest)
-            }
-            chain.proceed(request)
-        }
         .rateLimit(3)
         .build()
 
-    private fun Request.isSearchRequest(): Boolean = url.pathSegments.contains("search") || url.pathSegments.count { segment -> segment == "All" } == 1
-
-    private var userAgentList: UserAgentList? = null
-
-    private fun getDesktopUA(): UserAgentList = userAgentList ?: network.client.newCall(GET(UA_DB_URL))
-        .execute().parseAs<UserAgentList>().also {
-            userAgentList = it
-        }
-
     // ========================== Popular =====================================
 
-    override fun popularMangaRequest(page: Int) = GET("$baseUrl/genres/All/All/Popularity/$page", headers)
+    override fun popularMangaRequest(page: Int) = genreRequest(page, sort = "hottest")
 
     override fun popularMangaParse(response: Response): MangasPage {
-        val document = response.asJsoup()
+        val payload = response.asJsoup().selectFirst("script#__NUXT_DATA__")!!.data().parseAs<JsonArray>()
+        val bookList = payload.indexOfFirst { it is JsonObject && "list" in it && "pagination" in it }
 
-        val mangas = document.select(".list-item a").map { element ->
-            SManga.create().apply {
-                title = element.selectFirst(".info-title")!!.text()
-                thumbnail_url = element.selectFirst("img[src]")?.absUrl("src")
-                setUrlWithoutDomain(element.absUrl("href"))
-            }
-        }
+        return payload.unflatten(bookList).parseAs<BookList>().toMangasPage()
+    }
 
-        val hasNextPage = document.selectFirst("script:containsData(__NUXT__)")?.data()
-            ?.substringAfter("page:")
-            ?.substringBefore(",")
-            ?.let { it.toIntOrNull() != null } ?: false
+    private fun genreRequest(page: Int, genre: String = "all", status: String = "all", sort: String): Request = GET("$baseUrl/$lang/genres/$genre/$status/$sort/$page", headers)
 
-        return MangasPage(mangas, hasNextPage)
+    // Every value in the Nuxt payload is an index into the root array, negative ones are undefined
+    private fun JsonArray.unflatten(index: Int): JsonElement = when (val value = getOrNull(index) ?: JsonNull) {
+        is JsonObject -> JsonObject(value.mapValues { unflatten(it.value.jsonPrimitive.int) })
+        is JsonArray -> JsonArray(value.map { unflatten(it.jsonPrimitive.int) })
+        else -> value
     }
 
     // ========================== Latest =====================================
-    override fun latestUpdatesRequest(page: Int) = GET("$baseUrl/genres/All/All/Latest_Updated/$page", headers)
+
+    override fun latestUpdatesRequest(page: Int) = genreRequest(page, sort = "newest")
 
     override fun latestUpdatesParse(response: Response) = popularMangaParse(response)
 
@@ -98,55 +91,32 @@ class Webcomics :
 
     override fun searchMangaRequest(page: Int, query: String, filters: FilterList): Request {
         if (query.isNotBlank()) {
-            val url = "$baseUrl/search".toHttpUrl().newBuilder()
-            return GET(url.addPathSegment(query.toPathSegment()).build(), headers)
+            return POST("$webApiUrl/search", webApiHeaders, SearchBody(query.trim(), page, 20).toJsonRequestBody())
         }
 
-        filters.forEach { filter ->
-            when (filter) {
-                is GenreFilter -> {
-                    val genre = filter.selected()
-                    val url = "$baseUrl/genres/$genre/All/Popular/$page"
-                    return GET(url, headers)
-                }
-
-                else -> {}
-            }
-        }
-        return popularMangaRequest(page)
+        return genreRequest(
+            page,
+            filters.firstInstanceOrNull<GenreFilter>()?.selected() ?: "all",
+            filters.firstInstanceOrNull<StatusFilter>()?.selected() ?: "all",
+            filters.firstInstanceOrNull<SortFilter>()?.selected() ?: "hottest",
+        )
     }
 
     override fun searchMangaParse(response: Response): MangasPage {
-        val document = response.asJsoup()
-
-        val mangas = document.select(".list-item a").map { element ->
-            SManga.create().apply {
-                title = element.selectFirst(".info-title")!!.text()
-                thumbnail_url = element.selectFirst("img[src]")?.absUrl("src")
-                setUrlWithoutDomain(element.absUrl("href"))
-            }
+        if (response.request.method == "POST") {
+            return response.parseAs<DataWrapper<BookList>>().data.toMangasPage()
         }
-
-        return MangasPage(mangas, false)
+        return popularMangaParse(response)
     }
 
     // ========================== Details ====================================
 
-    override fun mangaDetailsParse(response: Response): SManga {
-        val document = response.asJsoup()
-
-        val infoElement = document.selectFirst(".card-info")!!
-
-        return SManga.create().apply {
-            title = infoElement.selectFirst("h5")!!.text()
-            description = infoElement.selectFirst(".book-detail > p")?.text()
-            genre = infoElement.select(".label-tag").joinToString { it.text() }
-            thumbnail_url = infoElement.selectFirst("img")?.absUrl("src")
-            document.selectFirst(".chapter-updateDetail")?.text()?.let {
-                status = if (it.contains("IDK")) SManga.COMPLETED else SManga.ONGOING
-            }
-        }
+    override fun mangaDetailsRequest(manga: SManga): Request {
+        val mangaId = manga.url.substringAfterLast("/")
+        return POST("$webApiUrl/info", webApiHeaders, BookBody(mangaId).toJsonRequestBody())
     }
+
+    override fun mangaDetailsParse(response: Response): SManga = response.parseAs<DataWrapper<BookDetails>>().data.toSManga()
 
     override fun getMangaUrl(manga: SManga) = "$baseUrl${manga.url}"
 
@@ -178,43 +148,86 @@ class Webcomics :
         }.sortedBy(SChapter::chapter_number).reversed()
     }
 
+    override fun getChapterUrl(chapter: SChapter) = "$baseUrl${chapter.url}"
+
     // ========================== Pages ====================================
 
+    override fun pageListRequest(chapter: SChapter): Request {
+        // /view/<manga name>/<chapter index>/<manga id>-<chapter name>
+        val index = chapter.url.substringBeforeLast("/").substringAfterLast("/").toInt()
+        val mangaId = chapter.url.substringAfterLast("/").substringBefore("-")
+
+        // The API finds the chapter by its index when the chapter id is empty
+        val body = ChapterDetailBody(mangaId, "", index).toJsonRequestBody()
+        return POST("$webApiUrl/chapter/detail", webApiHeaders, body)
+    }
+
     override fun pageListParse(response: Response): List<Page> {
-        val document = response.asJsoup()
+        val result = response.parseAs<DataWrapper<ImageList>>()
+        if (result.code != CODE_OK) {
+            throw Exception("This chapter is locked on the site")
+        }
 
-        val script = document.select("script:containsData(__NUXT__)")
-            .firstOrNull { PAGE_REGEX.containsMatchIn(it.data()) }
-            ?: throw Exception("You may need to log in")
-
-        return PAGE_REGEX.findAll(script.data()).mapIndexed { index, match ->
-            Page(index, imageUrl = match.groupValues.last().unicode())
-        }.toList()
+        return result.data.images.mapIndexed { index, image ->
+            Page(index, imageUrl = result.data.base_url + image.url)
+        }
     }
 
     override fun imageUrlParse(response: Response) = throw UnsupportedOperationException()
 
     // ========================== Filters ==================================
 
-    private class GenreFilter(val genres: Array<String>) : Filter.Select<String>("Genre", genres) {
-        fun selected() = genres[state]
+    private open class SelectFilter(name: String, private val options: Array<Pair<String, String>>) : Filter.Select<String>(name, options.map { it.first }.toTypedArray()) {
+        fun selected() = options[state].second
     }
 
-    override fun getFilterList() = FilterList(
-        GenreFilter(getGenreList()),
-    )
+    private class GenreFilter :
+        SelectFilter(
+            "Genre",
+            arrayOf(
+                "All" to "all",
+                "Romance" to "romance",
+                "Action" to "action",
+                "Fantasy" to "fantasy",
+                "BL" to "bl",
+                "Eastern Fantasy" to "eastern-fantasy",
+                "Eastern Romance" to "eastern-romance",
+                "Drama" to "drama",
+                "GL" to "gl",
+                "LGBTQ+" to "lgbtq+",
+                "Slice of Life" to "slice-of-life",
+                "Comedy" to "comedy",
+                "Horror" to "horror",
+                "Mystery" to "mystery",
+                "Sci-Fi" to "sci-fi",
+            ),
+        )
 
-    private fun getGenreList() = arrayOf(
-        "All",
-        "Romance",
-        "Fantasy",
-        "Action",
-        "Drama",
-        "BL",
-        "GL",
-        "Comedy",
-        "Horror",
-        "Mistery",
+    private class StatusFilter :
+        SelectFilter(
+            "Status",
+            arrayOf(
+                "All" to "all",
+                "Ongoing" to "ongoing",
+                "Completed" to "completed",
+            ),
+        )
+
+    private class SortFilter :
+        SelectFilter(
+            "Sort by",
+            arrayOf(
+                "Hottest" to "hottest",
+                "Best-rated" to "best-rated",
+                "Newest" to "newest",
+            ),
+        )
+
+    override fun getFilterList() = FilterList(
+        Filter.Header("Filters are ignored when searching by text"),
+        GenreFilter(),
+        StatusFilter(),
+        SortFilter(),
     )
 
     // =============================== Utlis ====================================
@@ -223,22 +236,14 @@ class Webcomics :
         .replace(PUNCTUATION_REGEX, "")
         .replace(WHITE_SPACE_REGEX, "-")
 
-    fun String.unicode(): String = UNICODE_REGEX.replace(this) { match ->
-        val hex = match.groupValues[1].ifEmpty { match.groupValues[2] }
-        val value = hex.toInt(16)
-        value.toChar().toString()
-    }
-
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
         screen.addRandomUAPreference()
     }
 
     companion object {
-        val PAGE_REGEX = """src:(?:\s+)?"([^"]+)""".toRegex()
         val WHITE_SPACE_REGEX = """[\s]+""".toRegex()
         val PUNCTUATION_REGEX = "[\\p{Punct}]".toRegex()
-        val UNICODE_REGEX = "\\\\u([0-9A-Fa-f]{4})|\\\\U([0-9A-Fa-f]{8})".toRegex()
 
-        private const val UA_DB_URL = "https://keiyoushi.github.io/user-agents/user-agents.json"
+        private const val CODE_OK = 1000
     }
 }
