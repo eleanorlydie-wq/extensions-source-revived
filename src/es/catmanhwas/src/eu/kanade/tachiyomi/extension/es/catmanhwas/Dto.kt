@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.extension.es.catmanhwas
 
+import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import kotlinx.serialization.SerialName
@@ -64,6 +65,7 @@ class DetailsDto(
     fun getStatus() = when (status) {
         "on-going" -> SManga.ONGOING
         "end" -> SManga.COMPLETED
+        "on-hold" -> SManga.ON_HIATUS
         else -> SManga.UNKNOWN
     }
 
@@ -76,6 +78,18 @@ class DetailsDto(
 @Serializable
 class GenreDto(
     val name: String,
+)
+
+@Serializable
+class ChapterPageDto(
+    private val chapter: ChapterImagesDto,
+) {
+    fun toPages() = chapter.images.mapIndexed { index, url -> Page(index, imageUrl = url) }
+}
+
+@Serializable
+class ChapterImagesDto(
+    val images: List<String>,
 )
 
 @Serializable

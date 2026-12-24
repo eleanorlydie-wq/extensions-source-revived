@@ -152,13 +152,11 @@ class Catoons : HttpSource() {
 
     override fun getChapterUrl(chapter: SChapter) = "$baseUrl/series/${chapter.url}"
 
-    override fun pageListRequest(chapter: SChapter) = GET("$baseUrl/series/${chapter.url}", headers)
+    override fun pageListRequest(chapter: SChapter) = GET("$baseUrl/series/${chapter.url}/__data.json?x-sveltekit-invalidated=001", headers)
 
     override fun pageListParse(response: Response): List<Page> {
-        val document = response.asJsoup()
-        return document.select("div.items-center > div.w-full > img").mapIndexed { index, element ->
-            Page(index, imageUrl = element.attr("abs:src"))
-        }
+        val dataNode = response.parseAs<SvelteDataDto>().getDataNode()
+        return decodeSvelte(dataNode).parseAs<ChapterPageDto>().toPages()
     }
 
     override fun getFilterList() = getFilters()
@@ -228,6 +226,10 @@ class Catoons : HttpSource() {
 
         handler.post {
             webView?.destroy()
+        }
+
+        if (detailsChunk == null || chaptersChunk == null) {
+            throw Exception("No se pudo cargar la serie. Ábrela en WebView e inténtalo de nuevo")
         }
     }
 
