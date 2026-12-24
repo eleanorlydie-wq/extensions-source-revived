@@ -3,7 +3,7 @@ ext {
     extClass = '.Azora'
     themePkg = 'iken'
     baseUrl = 'https://azorafly.com'
-    overrideVersionCode = 47
+    overrideVersionCode = 48
     isNsfw = false
 }
 
