@@ -33,17 +33,3 @@ class GenreFilter :
             Genre("Thriller", 12),
         ),
     )
-
-class OrderFilter :
-    UriPartFilter(
-        "Ordenar por",
-        arrayOf(
-            Pair("Populares", "genres"),
-            Pair("Recientes", "genres-bydate"),
-            Pair("Nombre", "genres-byname"),
-        ),
-    )
-
-open class UriPartFilter(displayName: String, private val vals: Array<Pair<String, String>>) : Filter.Select<String>(displayName, vals.map { it.first }.toTypedArray()) {
-    fun toUriPart() = vals[state].second
-}

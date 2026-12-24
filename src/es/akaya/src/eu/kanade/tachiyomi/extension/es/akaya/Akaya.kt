@@ -2,7 +2,6 @@ package eu.kanade.tachiyomi.extension.es.akaya
 
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
-import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.MangasPage
 import eu.kanade.tachiyomi.source.model.Page
@@ -13,11 +12,18 @@ import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.network.rateLimit
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
+import keiyoushi.utils.toJsonRequestBody
 import keiyoushi.utils.tryParse
-import okhttp3.FormBody
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.Response
+import org.jsoup.nodes.Document
 import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -34,9 +40,6 @@ class Akaya : HttpSource() {
 
     override val supportsLatest = true
 
-    @Volatile
-    private var csrfToken: String = ""
-
     override val client = network.client.newBuilder()
         .addInterceptor { chain ->
             val request = chain.request()
@@ -48,111 +51,63 @@ class Akaya : HttpSource() {
             }
             response
         }
-        .addInterceptor { chain ->
-            val request = chain.request()
-            if (!request.url.toString().startsWith("$baseUrl/search")) return@addInterceptor chain.proceed(request)
-            val query = request.url.fragment ?: return@addInterceptor chain.proceed(request)
-            if (csrfToken.isEmpty()) getCsrftoken()
-            var response = chain.proceed(addFormBody(request, query))
-            if (response.code == 419) {
-                response.close()
-                getCsrftoken()
-                response = chain.proceed(addFormBody(request, query))
-            }
-            response
-        }
         .rateLimit(1, 1.seconds) { it.host == baseUrlHost }
         .build()
-
-    private fun getCsrftoken() {
-        val response = client.newCall(GET(baseUrl, headers)).execute()
-        csrfToken = response.asJsoup().selectFirst("meta[name=csrf-token]")?.attr("content") ?: ""
-    }
-
-    private fun addFormBody(request: Request, query: String): Request {
-        val body = FormBody.Builder()
-            .add("_token", csrfToken)
-            .add("search", query)
-            .build()
-
-        return request.newBuilder()
-            .url(request.url.toString().substringBefore("#"))
-            .post(body)
-            .build()
-    }
 
     override fun headersBuilder() = super.headersBuilder()
         .set("Referer", "$baseUrl/")
 
-    override fun popularMangaRequest(page: Int): Request = GET("$baseUrl/collection/bd90cb43-9bf2-4759-b8cc-c9e66a526bc6?page=$page", headers)
+    override fun popularMangaRequest(page: Int): Request = GET("$baseUrl/explorer/all?page=$page", headers)
 
     override fun popularMangaParse(response: Response) = parseMangaList(response)
 
-    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/collection/0031a504-706c-4666-9782-a4ae30cad973?page=$page", headers)
+    // "La historia continúa", the site's list of series with new chapters. Its address changes from time to
+    // time, but every list page links to the current one.
+    @Volatile
+    private var latestUrl = "$baseUrl/collection/6aada72c07796"
+
+    override fun latestUpdatesRequest(page: Int): Request = GET("$latestUrl?page=$page", headers)
 
     override fun latestUpdatesParse(response: Response) = parseMangaList(response)
 
     override fun searchMangaRequest(page: Int, query: String, filters: FilterList): Request {
+        val url = "$baseUrl/explorer/all".toHttpUrl().newBuilder()
+
         if (query.isNotEmpty()) {
-            return POST("$baseUrl/search#$query", headers)
+            url.addQueryParameter("q", query)
         }
 
-        val url = baseUrl.toHttpUrl().newBuilder()
-        val order = filters.firstInstanceOrNull<OrderFilter>()?.toUriPart() ?: "genres"
-        val genres = filters.firstInstanceOrNull<GenreFilter>()?.state
+        filters.firstInstanceOrNull<GenreFilter>()?.state
             ?.filter { it.state }
-            ?.map { it.id }
-            ?: emptyList()
-
-        url.addPathSegment(order)
-        if (genres.isNotEmpty()) {
-            url.addPathSegment(genres.joinToString(",", "[", "]"))
-        }
+            ?.forEachIndexed { index, genre -> url.addQueryParameter("genre[$index]", genre.id.toString()) }
 
         url.addQueryParameter("page", page.toString())
 
         return GET(url.build(), headers)
     }
 
-    override fun searchMangaParse(response: Response): MangasPage {
-        if (!response.request.url.toString().contains("/search")) {
-            return parseMangaList(response)
-        }
-
-        val document = response.asJsoup()
-        val mangas = document.select("main > div.search-title > div.rowDiv div.list-search:has(div.inner-img-search)").map {
-            SManga.create().apply {
-                setUrlWithoutDomain(it.selectFirst("div.name-serie-search > a")!!.attr("href"))
-                thumbnail_url = it.selectFirst("div.inner-img-search")?.attr("style")
-                    ?.substringAfter("url(")?.substringBefore(")")
-                title = it.select("div.name-serie-search")?.text() ?: ""
-            }
-        }
-
-        return MangasPage(mangas, false)
-    }
+    override fun searchMangaParse(response: Response) = parseMangaList(response)
 
     private fun parseMangaList(response: Response): MangasPage {
         val document = response.asJsoup()
+        document.selectFirst("a[href*=/collection/]:contains(La historia continúa)")
+            ?.let { latestUrl = it.attr("abs:href").substringBefore("?") }
+
         val mangas = document.select("div[role=link][onclick*=/serie/]").mapNotNull { element ->
-            val path = element.attr("onclick").substringAfter("href='", "").substringBefore("'")
-            if (path.isEmpty()) return@mapNotNull null
+            val link = element.selectFirst("a[href*=/serie/]") ?: return@mapNotNull null
+            val image = element.selectFirst("img[alt]") ?: return@mapNotNull null
             SManga.create().apply {
-                setUrlWithoutDomain(path)
-                title = element.selectFirst("h1")?.text()?.trim() ?: ""
-                thumbnail_url = element.selectFirst("div[style*=background-image]")?.attr("style")
-                    ?.substringAfter("url(")?.substringBefore(")")?.trim('\'', '"')
+                setUrlWithoutDomain(link.attr("href"))
+                title = image.attr("alt")
+                thumbnail_url = image.attr("abs:src")
             }
         }
-        // The site no longer exposes a pagination control; keep requesting while a page returns results.
-        val hasNextPage = mangas.isNotEmpty()
-        return MangasPage(mangas, hasNextPage)
+        return MangasPage(mangas, document.hasNextPage())
     }
 
+    private fun Document.hasNextPage() = selectFirst("button[wire:click^=nextPage]") != null
+
     override fun getFilterList() = FilterList(
-        Filter.Header("Los filtros se ignorarán al hacer una búsqueda por texto"),
-        Filter.Separator(),
-        OrderFilter(),
         GenreFilter(),
     )
 
@@ -169,15 +124,76 @@ class Akaya : HttpSource() {
                 ?.mapNotNull { it.selectFirst("span")?.text()?.trim()?.ifEmpty { null } }
                 ?.distinct()
                 ?.joinToString()
+            description = document.selectFirst("p.wrap-anywhere")?.text()
+            status = document.select("span.whitespace-nowrap").eachText().firstNotNullOfOrNull {
+                when (it.lowercase()) {
+                    "en curso" -> SManga.ONGOING
+                    "finalizada", "finalizado" -> SManga.COMPLETED
+                    "cancelada", "cancelado" -> SManga.CANCELLED
+                    else -> null
+                }
+            } ?: SManga.UNKNOWN
             thumbnail_url = document.selectFirst("img.object-cover.rounded-xl")?.attr("abs:src")
         }
     }
 
-    override fun chapterListRequest(manga: SManga): Request = GET(baseUrl + manga.url + "?order_direction=desc", headers)
-
+    // The series page only holds its first chapters, the site loads the others with Livewire calls.
     override fun chapterListParse(response: Response): List<SChapter> {
         val document = response.asJsoup()
-        return document.select("#chapters-container > div").mapNotNull { element ->
+        val snapshot = document.selectFirst("[wire:name=serie.index]")?.attr("wire:snapshot")
+        val token = document.selectFirst("meta[name=csrf-token]")?.attr("content")
+        val updateUrl = document.selectFirst("script[data-update-uri]")?.attr("abs:data-update-uri")
+        if (snapshot == null || token == null || updateUrl == null) {
+            throw Exception("No se encontró la lista de capítulos, es posible que la web haya cambiado")
+        }
+
+        val chapters = mutableListOf<SChapter>()
+        var page = 1
+        do {
+            val chapterPage = client.newCall(chapterPageRequest(updateUrl, token, snapshot, page++)).execute()
+                .parseAs<LivewireResponseDto>()
+                .toDocument(baseUrl)
+            chapters += parseChapters(chapterPage)
+        } while (chapterPage.hasNextPage())
+
+        return chapters
+    }
+
+    private fun chapterPageRequest(updateUrl: String, token: String, snapshot: String, page: Int): Request {
+        val payload = buildJsonObject {
+            put("_token", token)
+            putJsonArray("components") {
+                addJsonObject {
+                    put("snapshot", snapshot)
+                    putJsonObject("updates") {
+                        put("perPage", 24)
+                        put("orderDirection", "desc")
+                    }
+                    putJsonArray("calls") {
+                        addJsonObject {
+                            put("method", "gotoPage")
+                            putJsonArray("params") {
+                                add(page)
+                                add("page")
+                            }
+                            putJsonObject("metadata") {}
+                        }
+                    }
+                }
+            }
+        }
+
+        val livewireHeaders = headersBuilder()
+            .set("Accept", "application/json")
+            .set("Origin", baseUrl)
+            .set("X-Livewire", "1")
+            .build()
+
+        return POST(updateUrl, livewireHeaders, payload.toJsonRequestBody())
+    }
+
+    private fun parseChapters(document: Document): List<SChapter> {
+        return document.select("[data-chapter-id]").mapNotNull { element ->
             val link = element.selectFirst("a[aria-label=Leer]") ?: return@mapNotNull null
             SChapter.create().apply {
                 setUrlWithoutDomain(link.attr("href"))
@@ -227,7 +243,7 @@ class Akaya : HttpSource() {
             img.attr("alt").filter { it.isDigit() }.toIntOrNull() ?: 0
         }.mapIndexed { i, img ->
             Page(i, imageUrl = img.attr("abs:src"))
-        }
+        }.ifEmpty { throw Exception("No se encontraron imágenes en este capítulo") }
     }
 
     override fun imageUrlParse(response: Response): String = throw UnsupportedOperationException()
