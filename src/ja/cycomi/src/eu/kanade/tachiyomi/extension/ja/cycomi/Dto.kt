@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.extension.ja.cycomi
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import kotlinx.serialization.Serializable
+import java.text.Normalizer
 
 @Serializable
 class NextData<T>(
@@ -43,6 +44,11 @@ class TitleList(
 }
 
 @Serializable
+class TitlePage(
+    val fallback: Map<String, MangaResponse>,
+)
+
+@Serializable
 class MangaResponse(
     val data: MangaDetails,
 )
@@ -69,33 +75,53 @@ class MangaDetails(
 @Serializable
 class ChapterListResponse(
     val data: List<ChapterDetails>,
-    val nextCursor: Long? = null,
 )
 
 @Serializable
 class ChapterDetails(
-    private val id: Int,
+    val id: Int,
     private val titleId: Int,
     private val name: String,
     private val subName: String?,
     private val startAt: Long,
-    private val purchaseUseCoin: Int? = null,
-    private val rentalUseCoin: Int? = null,
-    private val expirationAt: Long? = null,
 ) {
-    val isLocked: Boolean
-        get() {
-            if (purchaseUseCoin == null && rentalUseCoin == null) return false
-            return (purchaseUseCoin != 0 || rentalUseCoin != 0) && expirationAt == null
-        }
-
-    fun toSChapter(): SChapter = SChapter.create().apply {
+    fun toSChapter(isLocked: Boolean): SChapter = SChapter.create().apply {
         url = "$id#$titleId"
         val lockPrefix = if (isLocked) "🔒 " else ""
         val sub = if (subName.isNullOrEmpty()) "" else " - $subName"
         name = "$lockPrefix${this@ChapterDetails.name}$sub"
         date_upload = startAt
+        chapter_number = number
     }
+
+    // Names carry full-width digits, which the app does not read: 第３８０.５話, 第１７話①
+    private val number: Float
+        get() {
+            val match = NUMBER_REGEX.find(Normalizer.normalize(name, Normalizer.Form.NFKC)) ?: return -1f
+            val (number, part) = match.destructured
+            return (if (part.isEmpty()) number else "$number.$part").toFloatOrNull() ?: -1f
+        }
+
+    companion object {
+        private val NUMBER_REGEX = Regex("""第([\d.]+)話(\d?)""")
+    }
+}
+
+@Serializable
+class ChapterStatusResponse(
+    val data: List<ChapterStatus>,
+)
+
+@Serializable
+class ChapterStatus(
+    val id: Int,
+    private val isFreeCampaign: Boolean? = null,
+    private val purchaseUseCoin: Int? = null,
+    private val rentalUseCoin: Int? = null,
+    private val rentalExpirationAt: Long? = null,
+) {
+    val isLocked: Boolean
+        get() = isFreeCampaign == false && (purchaseUseCoin != 0 || rentalUseCoin != 0) && rentalExpirationAt == null
 }
 
 @Serializable

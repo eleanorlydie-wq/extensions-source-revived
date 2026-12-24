@@ -5,6 +5,7 @@ import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
+import eu.kanade.tachiyomi.network.asObservableSuccess
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
@@ -23,9 +24,10 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import rx.Observable
+import rx.schedulers.Schedulers
 import java.util.Calendar
 import java.util.TimeZone
-import kotlin.collections.asSequence
 
 class CyComi :
     HttpSource(),
@@ -82,53 +84,51 @@ class CyComi :
 
     override fun searchMangaParse(response: Response): MangasPage = latestUpdatesParse(response)
 
-    override fun mangaDetailsRequest(manga: SManga): Request {
-        val url = "$apiUrl/title/detail".toHttpUrl().newBuilder()
+    // The title page carries the answer of the much slower "title/detail" API
+    override fun mangaDetailsRequest(manga: SManga): Request = GET(getMangaUrl(manga), headers)
+
+    override fun mangaDetailsParse(response: Response): SManga = response.parseAsNextData<TitlePage>().fallback.values.first().data.toSManga()
+
+    override fun getMangaUrl(manga: SManga): String = "$baseUrl/title/${manga.url}"
+
+    // Without a "limit" parameter the server returns every chapter at once.
+    override fun chapterListRequest(manga: SManga): Request {
+        val url = "$apiUrl/chapter/paginatedList".toHttpUrl().newBuilder()
+            .addQueryParameter("sort", "2")
             .addQueryParameter("titleId", manga.url)
             .build()
         return GET(url, headers)
     }
 
-    override fun mangaDetailsParse(response: Response): SManga = response.parseAs<MangaResponse>().data.toSManga()
-
-    override fun getMangaUrl(manga: SManga): String = "$baseUrl/title/${manga.url}"
-
-    override fun chapterListRequest(manga: SManga): Request = paginatedChapterRequest(manga.url, null)
-
-    private fun paginatedChapterRequest(titleId: String, cursor: Long?): Request {
-        val url = "$apiUrl/chapter/paginatedList".toHttpUrl().newBuilder()
-            .addQueryParameter("sort", "2")
-            .addQueryParameter("limit", "100")
-            .addQueryParameter("titleId", titleId)
-            .apply {
-                if (cursor != null) {
-                    addQueryParameter("cursor", cursor.toString())
-                }
-            }
+    // The lock state is served apart from the list; the "user" path answers logged-in users only.
+    private fun chapterStatusRequest(manga: SManga): Request {
+        val loggedIn = client.cookieJar.loadForRequest(apiUrl.toHttpUrl()).any { it.name == "sessionId" }
+        val path = if (loggedIn) "user/chapter/status/list" else "chapter/status/list"
+        val url = "$apiUrl/$path".toHttpUrl().newBuilder()
+            .addQueryParameter("titleId", manga.url)
             .build()
         return GET(url, headers)
     }
 
-    override fun chapterListParse(response: Response): List<SChapter> {
+    // The API takes seconds to answer, so both parts are asked for at the same time.
+    override fun fetchChapterList(manga: SManga): Observable<List<SChapter>> {
         val hideLocked = preferences.getBoolean(HIDE_LOCKED_PREF_KEY, false)
-        val chapters = mutableListOf<SChapter>()
-        val titleId = response.request.url.queryParameter("titleId")!!
+        val chapters = client.newCall(chapterListRequest(manga)).asObservableSuccess()
+            .map { it.parseAs<ChapterListResponse>().data }
+        val lockedIds = client.newCall(chapterStatusRequest(manga)).asObservableSuccess()
+            .map { response -> response.parseAs<ChapterStatusResponse>().data.filter { it.isLocked }.map { it.id }.toSet() }
+            .onErrorResumeNext { if (hideLocked) Observable.error(it) else Observable.just(emptySet()) }
 
-        var listResponse = response.parseAs<ChapterListResponse>()
-
-        while (true) {
-            chapters += listResponse.data
-                .asSequence()
-                .filter { !hideLocked || !it.isLocked }
-                .map { it.toSChapter() }
-                .toList()
-
-            val cursor = listResponse.nextCursor ?: break
-            listResponse = client.newCall(paginatedChapterRequest(titleId, cursor)).execute().parseAs()
+        return Observable.zip(
+            chapters.subscribeOn(Schedulers.io()),
+            lockedIds.subscribeOn(Schedulers.io()),
+        ) { list, locked ->
+            list.filter { !hideLocked || it.id !in locked }
+                .map { it.toSChapter(it.id in locked) }
         }
-
-        return chapters
     }
+
+    override fun chapterListParse(response: Response): List<SChapter> = throw UnsupportedOperationException()
 
     override fun getChapterUrl(chapter: SChapter): String = "$baseUrl/viewer/chapter/${chapter.url}"
 
