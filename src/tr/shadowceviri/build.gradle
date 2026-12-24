@@ -3,7 +3,7 @@ ext {
     extClass = '.ShadowCeviri'
     themePkg = 'zeistmanga'
     baseUrl = 'https://shadowceviri.blogspot.com'
-    overrideVersionCode = 1
+    overrideVersionCode = 2
     isNsfw = false
 }
 

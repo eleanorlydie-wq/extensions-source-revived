@@ -12,6 +12,9 @@ class ShadowCeviri : ZeistManga("Shadow Çeviri", "https://shadowceviri.blogspot
     override val popularMangaSelectorTitle = "h3.post-title > a"
     override val popularMangaSelectorUrl = "h3.post-title > a"
 
+    // ============================== Details ===============================
+    override val mangaDetailsSelectorGenres = ".y6x11p a[rel=tag]"
+
     // ============================== Chapters ==============================
     // Manga pages now render <div id="clwd" class="bixbox bxcl epcheck"><script>clwd.run('Title');</script></div>
     // (the old #myUL > script mechanism is gone from the template), so let the theme's
@@ -20,4 +23,8 @@ class ShadowCeviri : ZeistManga("Shadow Çeviri", "https://shadowceviri.blogspot
     // /feeds/posts/default/-/Chapter/<title>?alt=json returning entries with category term "Chapter"),
     // not the Turkish "Bölüm" that was previously hardcoded.
     override val chapterCategory = "Chapter"
+
+    // =============================== Pages ================================
+    // Older chapters (e.g. Doomwar) keep each image in a plain <div> without the "separator" class.
+    override val pageListSelector = "div.check-box"
 }
