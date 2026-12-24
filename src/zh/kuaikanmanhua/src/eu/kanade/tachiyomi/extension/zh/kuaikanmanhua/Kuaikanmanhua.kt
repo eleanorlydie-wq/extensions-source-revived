@@ -12,10 +12,16 @@ import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.utils.parseAs
+import keiyoushi.utils.tryParse
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.Response
+import org.jsoup.nodes.Document
 import rx.Observable
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
 class Kuaikanmanhua : HttpSource() {
 
@@ -31,6 +37,10 @@ class Kuaikanmanhua : HttpSource() {
 
     private val apiUrl = "https://api.kkmh.com"
 
+    private val dateFormat = SimpleDateFormat("yy-MM-dd", Locale.ROOT).apply {
+        timeZone = TimeZone.getTimeZone("Asia/Shanghai")
+    }
+
     // Popular
 
     override fun popularMangaRequest(page: Int): Request = GET("$baseUrl/tag/0?region=1&pays=0&state=0&sort=2&page=$page", headers)
@@ -38,30 +48,33 @@ class Kuaikanmanhua : HttpSource() {
     override fun popularMangaParse(response: Response): MangasPage {
         val document = response.asJsoup()
 
-        val nuxtDefinition = document.selectFirst("script:containsData(__NUXT__)")!!.data()
-
         val onLastPage = document
             .selectFirst("ul.pagination li:nth-last-child(2) a")?.attr("class")?.contains("active") ?: true
+
+        val mangaData = document.parseNuxt<WebSearchPayload>()
+            .data
+            .getOrNull(0)
+            ?.dataList
+            .orEmpty()
+
+        val mangas = mangaData.map { mangaDatum ->
+            SManga.create().apply {
+                title = mangaDatum.title
+                thumbnail_url = mangaDatum.verticalImageUrl
+                url = "/web/topic/${mangaDatum.id}"
+            }
+        }
+
+        return MangasPage(mangas, !onLastPage)
+    }
+
+    private inline fun <reified T> Document.parseNuxt(): T {
+        val nuxtDefinition = selectFirst("script:containsData(__NUXT__)")!!.data()
 
         return QuickJs.create().use { quickJs ->
             quickJs.evaluate("var window = {};")
             quickJs.evaluate(nuxtDefinition)
-            val nuxtJson = quickJs.evaluate("JSON.stringify(window.__NUXT__)") as String
-            val mangaData = nuxtJson.parseAs<WebSearchPayload>()
-                .data
-                .getOrNull(0)
-                ?.dataList
-                .orEmpty()
-
-            val mangas = mangaData.map { mangaDatum ->
-                SManga.create().apply {
-                    title = mangaDatum.title
-                    thumbnail_url = mangaDatum.verticalImageUrl
-                    url = "/web/topic/${mangaDatum.id}"
-                }
-            }
-
-            MangasPage(mangas, !onLastPage)
+            (quickJs.evaluate("JSON.stringify(window.__NUXT__)") as String).parseAs<T>()
         }
     }
 
@@ -101,7 +114,7 @@ class Kuaikanmanhua : HttpSource() {
         }
         if (query.startsWith(TOPIC_ID_SEARCH_PREFIX)) {
             val newQuery = query.removePrefix(TOPIC_ID_SEARCH_PREFIX)
-            return client.newCall(GET("$apiUrl/v1/topics/$newQuery"))
+            return client.newCall(GET("$baseUrl/web/topic/$newQuery", headers))
                 .asObservableSuccess()
                 .map { response ->
                     val details = mangaDetailsParse(response)
@@ -154,41 +167,39 @@ class Kuaikanmanhua : HttpSource() {
 
     // Details
 
-    override fun fetchMangaDetails(manga: SManga): Observable<SManga> {
-        // Convert the stored url to one that works with the api
-        val newUrl = apiUrl + "/v1/topics/" + manga.url.trimEnd('/').substringAfterLast("/")
-        val response = client.newCall(GET(newUrl, headers)).execute()
-        val sManga = mangaDetailsParse(response).apply { initialized = true }
-        return Observable.just(sManga)
-    }
-
     override fun mangaDetailsParse(response: Response): SManga = SManga.create().apply {
-        val data = response.parseAs<ApiMangaResponse>().data
+        val topic = response.asJsoup().parseNuxt<WebMangaPayload>().data.first().topicInfo
 
-        title = data.title
-        thumbnail_url = data.verticalImageUrl
-        author = data.user.nickname
-        description = data.description
-        status = data.updateStatusCode
+        title = topic.title
+        thumbnail_url = topic.verticalImageUrl
+        author = topic.user.nickname
+        description = topic.description
+        genre = topic.tags.joinToString()
+        status = when (topic.updateStatus) {
+            "连载中" -> SManga.ONGOING
+            "已完结" -> SManga.COMPLETED
+            else -> SManga.UNKNOWN
+        }
     }
 
     // Chapters & Pages
 
-    override fun chapterListRequest(manga: SManga): Request = GET(
-        apiUrl + "/v1/topics/" + manga.url.trimEnd('/').substringAfterLast("/"),
-        headers,
-    )
-
     override fun chapterListParse(response: Response): List<SChapter> {
-        val data = response.parseAs<ApiMangaResponse>().data
+        val data = response.asJsoup().parseNuxt<WebMangaPayload>().data.first()
 
-        return data.comics.map { comic ->
+        val currentYear = dateFormat.format(Date()).take(3)
+
+        // The desktop page fills comics, the mobile page fills comicList. Both start with the oldest chapter
+        return data.comics.ifEmpty { data.comicList }.map { comic ->
             SChapter.create().apply {
                 url = "/web/comic/${comic.id}"
-                name = comic.title + if (!comic.canView) " \uD83D\uDD12" else ""
-                date_upload = comic.createdAt * 1000
+                name = comic.title + if (comic.isLocked) " \uD83D\uDD12" else ""
+                date_upload = with(comic.createdAt.content) {
+                    // Dates of the current year come without the year
+                    toLongOrNull() ?: dateFormat.tryParse(if (length == 5) currentYear + this else this)
+                }
             }
-        }
+        }.reversed()
     }
 
     override fun pageListRequest(chapter: SChapter): Request {
@@ -199,23 +210,21 @@ class Kuaikanmanhua : HttpSource() {
     }
 
     override fun pageListParse(response: Response): List<Page> {
-        val document = response.asJsoup()
-        val nuxtDefinition = document.selectFirst("script:containsData(__NUXT__)")!!.data()
+        val images = response.asJsoup().parseNuxt<WebChapterPayload>()
+            .data
+            .getOrNull(0)
+            ?.res
+            ?.data
+            ?.comicInfo
+            ?.comicImages
+            .orEmpty()
 
-        return QuickJs.create().use { quickJs ->
-            quickJs.evaluate("var window = {};")
-            quickJs.evaluate(nuxtDefinition)
-            val images = (quickJs.evaluate("JSON.stringify(window.__NUXT__)") as String)
-                .parseAs<WebChapterPayload>()
-                .data
-                .getOrNull(0)
-                ?.comicInfo
-                ?.comicImages
-                .orEmpty()
+        if (images.isEmpty()) {
+            throw Exception("此章节为付费内容，或需要登录后阅读")
+        }
 
-            images.mapIndexed { index, image ->
-                Page(index, "", image.url)
-            }
+        return images.mapIndexed { index, image ->
+            Page(index, "", image.imageUrl)
         }
     }
 
