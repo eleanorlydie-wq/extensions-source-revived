@@ -1,7 +1,7 @@
 ext {
     extName = 'Dassou Scan'
     extClass = '.DassouScan'
-    extVersionCode = 51
+    extVersionCode = 52
     isNsfw = false
 }
 
