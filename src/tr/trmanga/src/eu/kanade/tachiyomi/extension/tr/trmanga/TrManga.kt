@@ -36,15 +36,15 @@ class TrManga : HttpSource() {
     override fun popularMangaRequest(page: Int) = GET("$baseUrl/webtoon-listesi?sort=views&short_type=DESC&page=$page", headers)
 
     private fun popularMangaFromElement(element: Element) = SManga.create().apply {
-        setUrlWithoutDomain(element.selectFirst("a[class]")!!.absUrl("href"))
-        title = element.selectFirst("a[class]")!!.text()
-        thumbnail_url = element.selectFirst("img")?.absUrl("data-src")
+        setUrlWithoutDomain(element.absUrl("href"))
+        title = element.selectFirst("span.line-clamp-2")?.text() ?: element.attr("title")
+        thumbnail_url = element.selectFirst("img")?.absUrl("src")
     }
 
     override fun popularMangaParse(response: Response): MangasPage {
         val document = response.asJsoup()
-        val mangas = document.select("div.row>div.col-xl-4").map { popularMangaFromElement(it) }
-        val hasNextPage = document.selectFirst("a.page-link:contains(Sonraki)") != null
+        val mangas = document.select("[data-more-list=wl] > a").map { popularMangaFromElement(it) }
+        val hasNextPage = document.selectFirst("a[rel=next]") != null
         return MangasPage(mangas, hasNextPage)
     }
 
@@ -52,15 +52,16 @@ class TrManga : HttpSource() {
     override fun latestUpdatesRequest(page: Int) = GET("$baseUrl/son-eklenenler?page=$page", headers)
 
     private fun latestUpdatesFromElement(element: Element): SManga = SManga.create().apply {
-        setUrlWithoutDomain(element.selectFirst("a")!!.absUrl("href"))
-        title = element.selectFirst("span.title")!!.text()
+        val link = element.selectFirst("h3 a")!!
+        setUrlWithoutDomain(link.absUrl("href"))
+        title = link.text()
         thumbnail_url = element.selectFirst("img")?.absUrl("src")
     }
 
     override fun latestUpdatesParse(response: Response): MangasPage {
         val document = response.asJsoup()
-        val mangas = document.select("main#bslistMain>div>div").map { latestUpdatesFromElement(it) }
-        val hasNextPage = document.selectFirst("a.page-link:contains(Sonraki)") != null
+        val mangas = document.select("article:has(h3 a)").map { latestUpdatesFromElement(it) }
+        val hasNextPage = document.selectFirst("a[rel=next]") != null
         return MangasPage(mangas, hasNextPage)
     }
 
@@ -73,13 +74,20 @@ class TrManga : HttpSource() {
         val shortTypeFilter = filterList.firstInstance<OrderFilter>()
         val statusFilter = filterList.firstInstance<StatusFilter>()
 
+        val status = statusFilter.toUriPart()
         val url = "$baseUrl/webtoon-listesi".toHttpUrl().newBuilder()
             .addQueryParameter("page", page.toString())
             .addQueryParameter("q", query)
             .addQueryParameter("genre", genreFilter.toUriPart())
             .addQueryParameter("sort", sortFilter.toUriPart())
             .addQueryParameter("short_type", shortTypeFilter.toUriPart())
-            .addQueryParameter("status", statusFilter.toUriPart())
+            .apply {
+                if (status == "uptodate") {
+                    addQueryParameter("uptodate", "1")
+                } else {
+                    addQueryParameter("status", status)
+                }
+            }
             .build()
         return GET(url, headers)
     }
@@ -97,14 +105,13 @@ class TrManga : HttpSource() {
     // manga details
     override fun mangaDetailsParse(response: Response): SManga {
         val document = response.asJsoup()
-        val authorArtistLabel = "Yazar & Çizer İsim(ler) : "
-        val statusLabel = "Durum :"
         return SManga.create().apply {
-            title = document.selectFirst(".movie__title")!!.text()
-            author = document.selectFirst("p:contains($authorArtistLabel)")?.text()?.substringAfter(authorArtistLabel)
-            artist = author
-            status = document.selectFirst("p:contains($statusLabel)>span")?.text()!!.parseStatus()
-            description = document.selectFirst(".movie__plot")?.text()
+            title = document.selectFirst("h1#wt-title")!!.text()
+            author = document.selectFirst("dt:containsOwn(Yazar) + dd")?.text()
+            artist = document.selectFirst("dt:containsOwn(Çizer) + dd")?.text() ?: author
+            genre = document.select("a.badge[href^=/tur/]").joinToString { it.text() }
+            status = document.selectFirst("dt:containsOwn(Durum) + dd")?.text()?.parseStatus() ?: SManga.UNKNOWN
+            description = document.selectFirst("#wtiDesc")?.text()
             thumbnail_url = document.selectFirst("meta[property=og:image]")?.attr("abs:content")
         }
     }
@@ -119,19 +126,20 @@ class TrManga : HttpSource() {
     }
 
     // chapter list
-    private val chapterNumberRegex = Regex("""\d+(\.\d+)?""")
-
     private fun chapterFromElement(element: Element) = SChapter.create().apply {
-        element.selectFirst("a")!!.let {
-            setUrlWithoutDomain(it.absUrl("href"))
-            name = it.text()
-            date_upload = parseChapterDate(element.selectFirst("td:last-child span:first-child")?.text())
-            chapter_number = chapterNumberRegex.find(it.text())!!.value.toFloat()
-            scanlator = element.selectFirst("td:nth-child(2) a:first-child")?.text()
+        val number = element.attr("data-chapter")
+        setUrlWithoutDomain(element.selectFirst("a")!!.absUrl("href"))
+        name = buildString {
+            append("Bölüm ", number)
+            element.selectFirst(".wt-ch-n")?.text()?.takeIf { it.isNotEmpty() }?.let { append(" - ", it) }
         }
+        chapter_number = number.toFloatOrNull() ?: -1f
+        val meta = element.selectFirst(".wt-ch-m")
+        scanlator = meta?.select("a.fs-chip")?.joinToString { it.text() }?.takeIf { it.isNotEmpty() }
+        date_upload = parseChapterDate(meta?.ownText()?.substringBefore("·")?.trim())
     }
 
-    override fun chapterListParse(response: Response): List<SChapter> = response.asJsoup().select("tbody>tr").map { chapterFromElement(it) }
+    override fun chapterListParse(response: Response): List<SChapter> = response.asJsoup().select("#chapters > li.wt-ch").map { chapterFromElement(it) }
 
     // Date logic lifted from Madara
     private fun parseChapterDate(date: String?): Long {
@@ -157,14 +165,28 @@ class TrManga : HttpSource() {
             date.contains("gün") -> cal.apply { add(Calendar.DAY_OF_MONTH, -number) }.timeInMillis
             date.contains("saat") -> cal.apply { add(Calendar.HOUR, -number) }.timeInMillis
             date.contains("dakika") -> cal.apply { add(Calendar.MINUTE, -number) }.timeInMillis
-            date.contains("ikinci") -> cal.apply { add(Calendar.SECOND, -number) }.timeInMillis
+            date.contains("saniye") -> cal.apply { add(Calendar.SECOND, -number) }.timeInMillis
             else -> 0
         }
     }
 
     // page list
-    override fun pageListParse(response: Response): List<Page> = response.asJsoup().select("img[data-src]").mapIndexed { i, img ->
-        Page(i, imageUrl = img.absUrl("data-src"))
+    override fun pageListParse(response: Response): List<Page> {
+        // Without a login the site sends 16+ chapters back to the series page
+        if (response.request.url.queryParameter("yas") != null) {
+            throw Exception("Bu bölüm 16+ içindir. Okumak için WebView üzerinden giriş yapın ve doğum tarihinizi girin")
+        }
+        val document = response.asJsoup()
+        val images = document.select("#images img.reader-img")
+        if (images.isEmpty()) {
+            if (document.selectFirst("*:containsOwn(Üyelere Özel)") != null) {
+                throw Exception("Bu bölüm üyelere özeldir. Okumak için WebView üzerinden giriş yapın")
+            }
+            throw Exception("Bu bölümde sayfa bulunamadı")
+        }
+        return images.mapIndexed { i, img ->
+            Page(i, imageUrl = img.absUrl("data-src").ifEmpty { img.absUrl("src") })
+        }
     }
 
     override fun imageUrlParse(response: Response) = throw UnsupportedOperationException()
