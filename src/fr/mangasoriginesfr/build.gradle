@@ -1,9 +1,7 @@
 ext {
     extName = 'Mangas-Origines.fr'
     extClass = '.MangasOriginesFr'
-    themePkg = 'madara'
-    baseUrl = 'https://mangas-origines.fr'
-    overrideVersionCode = 4
+    extVersionCode = 57
     isNsfw = false
 }
 
