@@ -12,30 +12,11 @@ abstract class SelectFilter(
     val selected get() = options[state].second
 }
 
-class SortFilter : SelectFilter("Sort by", sortFilterOptions) {
-    fun getUriPartIfNeeded(part: String) = when (part) {
-        "search" -> {
-            when (state) {
-                2 -> ""
-                else -> selected
-            }
-        }
-
-        "tag" -> {
-            when (state) {
-                0 -> ""
-                else -> selected
-            }
-        }
-
-        else -> ""
-    }
-}
+class SortFilter : SelectFilter("Sort by", sortFilterOptions)
 
 private val sortFilterOptions = listOf(
-    Pair("Trending", "sort/trending"),
-    Pair("Newest", "sort/newest"),
-    Pair("Popular", "sort/popular"),
+    Pair("Popular", "popular"),
+    Pair("Newest", "newest"),
 )
 
 class TagFilter(options: List<Pair<String, String>>) : SelectFilter("Tags", options)

@@ -11,6 +11,11 @@ import eu.kanade.tachiyomi.source.model.UpdateStrategy
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.Response
@@ -28,93 +33,90 @@ abstract class Masonry(
     override fun headersBuilder() = super.headersBuilder()
         .set("Referer", "$baseUrl/")
 
-    override fun popularMangaRequest(page: Int): Request {
-        val url = when (page) {
-            1 -> baseUrl
-            2 -> "$baseUrl/archive/"
-            else -> "$baseUrl/archive/page/${page - 1}/"
-        }
+    override fun popularMangaRequest(page: Int): Request = gridRequest(page, "updates", "trending")
+
+    private fun gridRequest(page: Int, content: String, sort: String): Request {
+        val url = "$baseUrl/gridapi/".toHttpUrl().newBuilder()
+            .addQueryParameter("content", content)
+            .addQueryParameter("sort", sort)
+            .addQueryParameter("mpage", page.toString())
+            .build()
         return GET(url, headers)
     }
 
     override fun popularMangaParse(response: Response): MangasPage {
-        getTags()
+        scope.launch { getTags() }
+        val figures = response.asJsoup().select("figure")
+        return MangasPage(figures.mapNotNull(::mangaFromElement), figures.size >= GRID_PAGE_SIZE)
+    }
+
+    private fun mangaFromElement(element: Element): SManga? {
+        // Videos are listed between the galleries
+        if (element.selectFirst(".icon-play, video, a[href*=/video/]") != null) return null
+        val link = element.selectFirst("a") ?: return null
+        return SManga.create().apply {
+            setUrlWithoutDomain(link.absUrl("href"))
+            // Some galleries have no title, the card then only names the models
+            title = link.attr("title")
+                .ifEmpty { element.select("a[href*=/model/]").eachText().joinToString() }
+                .ifEmpty { return null }
+            thumbnail_url = element.selectFirst("img")?.imgAttr()
+        }
+    }
+
+    override fun latestUpdatesRequest(page: Int): Request = gridRequest(page, "updates", "newest")
+
+    override fun latestUpdatesParse(response: Response): MangasPage = popularMangaParse(response)
+
+    override fun searchMangaRequest(page: Int, query: String, filters: FilterList): Request {
+        if (query.isNotEmpty()) {
+            val url = "$baseUrl/search/post/".toHttpUrl().newBuilder()
+                .addPathSegment(query.trim())
+                .addEncodedPathSegments("mpage/$page/")
+                .build()
+            return GET(url, headers)
+        }
+
+        val content = buildJsonObject {
+            put("content", "pix")
+            put("quality", "0")
+            put("label", filters.firstInstanceOrNull<TagFilter>()?.selected.orEmpty().ifEmpty { "0" })
+            put("ord", filters.firstInstanceOrNull<SortFilter>()?.selected ?: "popular")
+        }
+        return gridRequest(page, content.toString(), "filter")
+    }
+
+    override fun searchMangaParse(response: Response): MangasPage {
+        if (response.request.url.pathSegments.first() == "gridapi") {
+            return popularMangaParse(response)
+        }
+
         val document = response.asJsoup()
-        val mangas = document.select(".list-gallery:not(.static) figure:not(:has(a[href*=/video/])):not(:has(video))")
-            .map { element ->
-                SManga.create().apply {
-                    element.selectFirst("a")!!.also {
-                        setUrlWithoutDomain(it.absUrl("href"))
-                        title = it.attr("title")
-                    }
-                    thumbnail_url = element.selectFirst("img")?.imgAttr()
-                }
-            }
+        val mangas = document.select(".list-gallery:not(.static) figure").mapNotNull(::mangaFromElement)
         val hasNextPage = document.selectFirst(".pagination-a li.next") != null
         return MangasPage(mangas, hasNextPage)
     }
 
-    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/updates/sort/newest/mpage/$page/", headers)
-
-    override fun latestUpdatesParse(response: Response): MangasPage = popularMangaParse(response)
-
-    override fun searchMangaRequest(page: Int, query: String, filters: FilterList): Request = if (query.isNotEmpty()) {
-        val url = "$baseUrl/search/post/".toHttpUrl().newBuilder()
-            .addPathSegment(query.trim())
-            .addEncodedPathSegments("mpage/$page/")
-            .build()
-        GET(url, headers)
-    } else {
-        val tagFilter = filters.firstInstanceOrNull<TagFilter>()
-        val sortFilter = filters.firstInstanceOrNull<SortFilter>()!!
-
-        val url = baseUrl.toHttpUrl().newBuilder().apply {
-            if (tagFilter == null || tagFilter.selected == "") {
-                addPathSegment("updates")
-                sortFilter.getUriPartIfNeeded("search").also {
-                    if (it.isBlank()) {
-                        addEncodedPathSegments("page/$page/")
-                    } else {
-                        addEncodedPathSegments(it)
-                        addEncodedPathSegments("mpage/$page/")
-                    }
-                }
-            } else {
-                addPathSegment("tag")
-                addPathSegment(tagFilter.selected)
-                sortFilter.getUriPartIfNeeded("tag").also {
-                    if (it.isBlank()) {
-                        addEncodedPathSegments("page/$page/")
-                    } else {
-                        addEncodedPathSegments(it)
-                        addEncodedPathSegments("mpage/$page/")
-                    }
-                }
-            }
-        }.build()
-
-        GET(url, headers)
-    }
-
-    override fun searchMangaParse(response: Response): MangasPage = popularMangaParse(response)
-
     private var tags = emptyList<Pair<String, String>>()
     private var tagsFetchAttempt = 0
+    private val scope = CoroutineScope(Dispatchers.IO)
 
+    @Synchronized
     private fun getTags() {
         if (tags.isEmpty() && tagsFetchAttempt < 3) {
             runCatching {
-                tags = client.newCall(GET("$baseUrl/updates/sort/newest/", headers))
+                tags = client.newCall(GET("$baseUrl/sort/newest/", headers))
                     .execute().asJsoup()
-                    .select("#filter-a span:has(> input)")
+                    .select("#filter-a section[data-slot=tags] label")
                     .mapNotNull {
                         Pair(
-                            it.select("label").text(),
+                            it.select(".txt").text(),
                             it.select("input").attr("value"),
                         )
-                    }.let {
-                        listOf(Pair("", "")) + it
                     }
+                    .takeIf { it.isNotEmpty() }
+                    ?.let { listOf(Pair("", "")) + it }
+                    .orEmpty()
             }
             tagsFetchAttempt++
         }
@@ -180,5 +182,9 @@ abstract class Masonry(
         hasAttr("data-src") -> attr("abs:data-src")
         hasAttr("data-lazy-src") -> attr("abs:data-lazy-src")
         else -> attr("abs:src")
+    }
+
+    companion object {
+        private const val GRID_PAGE_SIZE = 20
     }
 }
