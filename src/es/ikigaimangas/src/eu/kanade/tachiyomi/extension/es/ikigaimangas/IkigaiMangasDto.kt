@@ -12,6 +12,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.HttpUrl
 import java.text.SimpleDateFormat
 
 @Serializable
@@ -106,10 +107,10 @@ class QwikSeriesDto(
     val type: String? = null,
     @SerialName("is_mature") val isMature: Boolean = false,
 ) {
-    fun toSManga(imageCdnUrl: String) = SManga.create().apply {
+    fun toSManga(coverBaseUrl: HttpUrl?) = SManga.create().apply {
         url = "/series/$slug/"
         title = name
-        thumbnail_url = cover?.let { "$imageCdnUrl/$it" }
+        thumbnail_url = cover?.let { coverBaseUrl?.resolve(it)?.toString() }
     }
 }
 

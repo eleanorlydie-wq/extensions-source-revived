@@ -12,7 +12,7 @@ class SortByFilter(title: String, private val sortProperties: List<SortProperty>
     Filter.Sort(
         title,
         sortProperties.map { it.name }.toTypedArray(),
-        Selection(0, ascending = true),
+        Selection(2, ascending = false),
     ) {
     val selected: String
         get() = sortProperties[state!!.index].value

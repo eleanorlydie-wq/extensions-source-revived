@@ -28,7 +28,9 @@ import keiyoushi.utils.getPreferences
 import keiyoushi.utils.parseAs
 import kotlinx.serialization.json.Json
 import okhttp3.Headers
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -56,7 +58,7 @@ class IkigaiMangas :
         else -> preferences.prefBaseUrl
     }
 
-    private val defaultBaseUrl: String = "https://visorikigai.gettocaboca.com"
+    private val defaultBaseUrl: String = "https://visualikigai.cmpunjabrashancard.pk"
 
     private val fetchedDomainUrl: String by lazy {
         if (!preferences.fetchDomainPref()) return@lazy preferences.prefBaseUrl
@@ -64,11 +66,16 @@ class IkigaiMangas :
             val initClient = network.client
             val headers = super.headersBuilder().build()
             val document = initClient.newCall(GET("https://ikigaimangas.com", headers)).execute().asJsoup()
-            val scriptUrl = document.selectFirst("div[on:click]:containsOwn(Ir al sitio)")?.attr("on:click")
+            val scriptUrl = document.selectFirst("button[on:click]:containsOwn(Ir al sitio)")?.attr("on:click")
                 ?: return@lazy preferences.prefBaseUrl
             val script = initClient.newCall(GET("https://ikigaimangas.com/build/$scriptUrl", headers)).execute().body.string()
-            val domain = script.substringAfter("window.open(\"").substringBefore("\"")
-            val host = initClient.newCall(GET(domain, headers)).execute().request.url.host
+            val domain = DOMAIN_REGEX.find(script)?.value
+                ?: return@lazy preferences.prefBaseUrl
+            // The published address forwards to the one in use at the moment
+            val host = initClient.newCall(GET(domain, headers)).execute().use { response ->
+                if (!response.isSuccessful) return@lazy preferences.prefBaseUrl
+                response.request.url.host
+            }
             val newDomain = "https://$host"
             preferences.prefBaseUrl = newDomain
             newDomain
@@ -77,8 +84,6 @@ class IkigaiMangas :
         }
     }
 
-    private val imageCdnUrl: String = "https://image.ikigaimangas.cloud"
-
     override val lang: String = "es"
 
     override val name: String = "Ikigai Mangas"
@@ -86,9 +91,11 @@ class IkigaiMangas :
     override val supportsLatest: Boolean = true
 
     override val client by lazy {
+        // Looked up here so that the first request already goes to the current domain
+        val siteHost = fetchedDomainUrlHost
         network.client.newBuilder()
             .addNetworkInterceptor(::nsfwCookieInterceptor)
-            .rateLimit(2, 1.seconds) { it.host == fetchedDomainUrlHost }
+            .rateLimit(2, 1.seconds) { it.host == siteHost }
             .build()
     }
 
@@ -187,6 +194,7 @@ class IkigaiMangas :
     }
 
     private var seriesCache: List<QwikSeriesDto>? = null
+    private var coverBaseUrl: HttpUrl? = null
 
     override fun fetchSearchManga(
         page: Int,
@@ -209,6 +217,12 @@ class IkigaiMangas :
     override fun searchMangaRequest(page: Int, query: String, filters: FilterList): Request {
         val url = "$baseUrl/series/".toHttpUrl().newBuilder()
             .addQueryParameter("pagina", page.toString())
+            .addQueryParameter("tipos[]", "comic")
+
+        filters.firstInstanceOrNull<SortByFilter>()?.let {
+            url.addQueryParameter("ordenar", it.selected)
+            url.addQueryParameter("direccion", if (it.state!!.ascending) "asc" else "desc")
+        }
 
         val genres = filters.firstInstanceOrNull<GenreFilter>()?.state.orEmpty()
             .filter(Genre::state)
@@ -225,14 +239,17 @@ class IkigaiMangas :
     }
 
     private fun getQuerySeriesList(): List<QwikSeriesDto> {
-        val baseUrl = preferences.prefBaseUrl
-        val qfunc = getQfuncFromWebView(baseUrl, headers) ?: throw Exception("Ocurrio un error al obtener la lista de series")
-        val url = baseUrl.toHttpUrl().newBuilder()
+        val home = client.newCall(GET(baseUrl, headers)).execute().asJsoup()
+        coverBaseUrl = home.selectFirst("a.card img")?.absUrl("src")?.toHttpUrlOrNull()
+        val siteUrl = "https://${home.location().toHttpUrl().host}"
+        val qfunc = getQfuncFromWebView(siteUrl, headers) ?: throw Exception("Ocurrio un error al obtener la lista de series")
+        val url = siteUrl.toHttpUrl().newBuilder()
             .addQueryParameter("qfunc", qfunc)
             .build()
         val payload = """{"_entry":"1","_objs":["\u0002_#s_$qfunc",["0"]]}"""
         val body = payload.toRequestBody()
         val headers = headersBuilder()
+            .set("Origin", siteUrl)
             .set("X-QRL", qfunc)
             .set("Content-Type", "application/qwik-json")
             .build()
@@ -270,7 +287,7 @@ class IkigaiMangas :
         val pagedSeries = filteredSeries
             .drop((page - 1) * PAGE_SIZE)
             .take(PAGE_SIZE)
-            .map { it.toSManga(imageCdnUrl) }
+            .map { it.toSManga(coverBaseUrl) }
 
         return MangasPage(pagedSeries, filteredSeries.size > page * PAGE_SIZE)
     }
@@ -344,11 +361,13 @@ class IkigaiMangas :
 
     override fun pageListParse(response: Response): List<Page> {
         val document = response.asJsoup()
+        if (document.selectFirst(LOCKED_PAGES_SELECTOR) != null) throw Exception(LOCKED_PAGES_MESSAGE)
         return document.select("img[alt^=Página]")
             .map { it.attr("abs:src") }
             .filterNot { it.contains("/posts/") || it.endsWith("zzzz.webp") }
             .distinct()
             .mapIndexed { i, url -> Page(i, imageUrl = url) }
+            .ifEmpty { throw Exception("No se encontraron páginas") }
     }
 
     override fun imageUrlParse(response: Response): String = throw UnsupportedOperationException()
@@ -607,6 +626,11 @@ class IkigaiMangas :
         private const val FETCH_DOMAIN_PREF_DEFAULT = true
 
         private const val PAGE_SIZE = 20
+
+        private const val LOCKED_PAGES_SELECTOR = "section[aria-label='Resto del capítulo']"
+        private const val LOCKED_PAGES_MESSAGE = "Abre el capítulo en WebView, espera a que cargue entero y vuelve a intentarlo"
+
+        private val DOMAIN_REGEX = Regex("""https?://[^"]+""")
 
         private val PAGINA_REGEX = Regex("""pagina=(\d+)""")
         private val ESTADOS_REGEX = Regex("""estados(?:%5B%5D|\[])=(\d+)""")
