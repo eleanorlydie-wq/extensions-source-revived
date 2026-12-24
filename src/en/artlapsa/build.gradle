@@ -3,7 +3,7 @@ ext {
     extClass = '.ArtLapsa'
     themePkg = 'keyoapp'
     baseUrl = 'https://artlapsa.com'
-    overrideVersionCode = 5
+    overrideVersionCode = 6
     isNsfw = false
 }
 
