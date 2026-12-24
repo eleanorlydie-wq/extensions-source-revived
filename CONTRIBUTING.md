@@ -300,7 +300,7 @@ apply plugin: "kei.plugins.extension.legacy"
 |------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `extName`        | The name of the extension. Should be romanized if site name is not in English.                                                                                                                                       |
 | `extClass`       | Points to the class that implements `Source`. You can use a relative path starting with a dot (the package name is the base path). This is used to find and instantiate the source(s).                               |
-| `extVersionCode` | The extension version code. This must be a positive integer and incremented with any change to the code. Do not bump for changes that do not affect users, such as changing a private function to a public function. |
+| `extVersionCode` | The extension version code. This must be a positive integer and incremented with any change to the code. Publishing refuses a changed extension whose code is not higher than the published one.                     |
 | `isNsfw`         | Flag to indicate that a source contains NSFW content. Should always be set explicitly to either `true` or `false`. Falls back to `false` if not set.                                                                 |
 
 The extension's version name is generated automatically by concatenating `1.4` and `extVersionCode`.
