@@ -122,8 +122,8 @@ class MangaK :
             addQueryParameter("limit", "24")
 
             if (query.isNotBlank()) {
-                val filteredQuery = query.filter { it.isLetterOrDigit() || it == ' ' }.trim().take(50)
-                addQueryParameter("q", filteredQuery)
+                // The API refuses longer queries.
+                addQueryParameter("q", query.trim().take(50))
             }
 
             val includedGenres = mutableListOf<String>()
@@ -252,7 +252,7 @@ class MangaK :
     override fun chapterListParse(response: Response): List<SChapter> {
         val chapters = response.parseAs<ChapterListResponseDto>().chapters
 
-        // The website uses the API's `chapter_number` field as an internal sorting index,
+        // The website uses the API's `number` field as an internal sorting index,
         // not the actual chapter number. This dictates the site's canonical reading order,
         // allowing them to correctly interleave volume extras and side stories between main chapters.
         // Because we rely on this index for sorting, it triggers Mihon's "Missing Chapters"
@@ -260,7 +260,7 @@ class MangaK :
         //
         // TODO: Investigate a better way to handle chapter sorting and numbering to maintain
         // the site's chronological reading order without causing sequence warnings in the app.
-        return chapters.sortedByDescending { it.chapterNumber ?: 0f }
+        return chapters.sortedByDescending { it.number ?: 0f }
             .map { it.toSChapter(dateFormat) }
     }
 
@@ -273,7 +273,7 @@ class MangaK :
             it is JsonObject && "pageProps" in it
         }
 
-        val images = dto?.pageProps?.initialChapter?.images
+        val images = dto?.pageProps?.initialChapter?.imageUrls?.ifEmpty { null }
             ?: throw Exception("Could not find chapter images")
 
         return images.mapIndexed { index, url ->

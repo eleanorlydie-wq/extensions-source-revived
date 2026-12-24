@@ -57,7 +57,7 @@ class ChapterItemDto(
     private val url: String,
     private val name: String,
     @SerialName("updated_at") private val updatedAt: String? = null,
-    @SerialName("chapter_number") val chapterNumber: Float? = null,
+    val number: Float? = null,
 ) {
     fun toSChapter(dateFormat: SimpleDateFormat) = SChapter.create().apply {
         url = this@ChapterItemDto.url
@@ -109,7 +109,15 @@ class EntityDto(
 
 @Serializable
 class InitialChapterDto(
-    val images: List<String>,
+    private val images: List<String> = emptyList(),
+    private val pages: List<ChapterPageDto> = emptyList(),
+) {
+    val imageUrls get() = images.ifEmpty { pages.map { it.url } }
+}
+
+@Serializable
+class ChapterPageDto(
+    val url: String,
 )
 
 private fun String?.toStatus() = when (this?.lowercase()) {
