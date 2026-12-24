@@ -53,9 +53,9 @@ data class ZeistMangaEntryDto(
     private fun getThumbnail(thumbnail: ZeistMangaEntryThumbnail): String = thumbnail.url.replace("""\/s.+?-c\/""".toRegex(), "/w600/")
         .replace("""=s(?!.*=s).+?-c$""".toRegex(), "=w600")
 
-    private fun getThumbnailFromContent(html: ZeistMangaEntryContentDto): String {
+    private fun getThumbnailFromContent(html: ZeistMangaEntryContentDto): String? {
         val document = Jsoup.parse(html.t)
-        return document.selectFirst("img")!!.attr("src")
+        return document.selectFirst("img")?.attr("src")
     }
 }
 
