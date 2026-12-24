@@ -49,13 +49,16 @@ class SunshineButterflyScans : HttpSource() {
 
     private val json: Json by injectLazy()
 
-    private val chaptersData by lazy {
-        client.newCall(
+    // Kept by the HTTP cache for as long as the site allows (10 minutes)
+    private val chaptersData: List<List<EntryDto>>
+        @Synchronized get() = client.newCall(
             GET("$baseUrl/json/chapters.json", apiHeaders),
-        ).execute().parseAs<List<EntryDto>>().groupBy {
+        ).execute().use {
+            if (!it.isSuccessful) throw Exception("HTTP error ${it.code}")
+            it.parseAs<List<EntryDto>>()
+        }.groupBy {
             it.series
         }.values.map { it.sortedByDescending { it.num } }
-    }
 
     // ============================== Popular ===============================
 
@@ -199,6 +202,7 @@ class SunshineButterflyScans : HttpSource() {
         val chapterDto = chaptersData.flatten().first {
             "${it.projectName}&num=${it.num}" == chapter.url.substringAfter("series=")
         }
+        if (chapterDto.albumID.isEmpty()) throw Exception("This chapter has no pages on the site")
         val decrypted = CryptoAES.decrypt(chapterDto.albumID, KEY, IV)
 
         val url = if (decrypted.length > 10) {
@@ -210,7 +214,7 @@ class SunshineButterflyScans : HttpSource() {
             set("Host", url.toHttpUrl().host)
             add("Origin", baseUrl)
             if (decrypted.length <= 10) {
-                add("Authorization", "Bearer $IMGUR_BEARER")
+                add("Authorization", "Client-ID $IMGUR_CLIENT_ID")
             }
         }.build()
 
@@ -249,7 +253,7 @@ class SunshineButterflyScans : HttpSource() {
         private const val GOOGLE_DRIVE_SECOND = "\"+in+parents&key=AIzaSyDDWjOHN1UPcafkwyJLO7fX1gmVyntIozs&orderBy=name_natural&fields=files(id,name,imageMediaMetadata)&pageSize=250"
         private const val IMGUR_FIRST = "https://api.imgur.com/3/album/"
         private const val IMGUR_SECOND = "/images"
-        private val IMGUR_BEARER = "84155230e6a2d98eaea1cee48d97e6ecff0f6c12"
+        private val IMGUR_CLIENT_ID = "227a2add62d2c9c"
         private val KEY = Base64.decode("YX+1nM4KgfaYwNE3/MPcTg==", Base64.DEFAULT)
         private val IV = Base64.decode("279GjT2Xu9LZBkI4zLzIAg==", Base64.DEFAULT)
     }
