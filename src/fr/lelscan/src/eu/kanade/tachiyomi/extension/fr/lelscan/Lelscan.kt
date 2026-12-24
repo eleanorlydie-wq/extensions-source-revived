@@ -8,53 +8,43 @@ import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.util.asJsoup
+import keiyoushi.utils.parseAs
+import keiyoushi.utils.tryParse
 import okhttp3.Request
 import okhttp3.Response
+import java.text.SimpleDateFormat
+import java.util.Locale
 
 class Lelscan : HttpSource() {
 
     override val name = "Lelscan"
-    override val baseUrl = "https://lelscans.net"
+    override val baseUrl = "https://lelscan.net"
     override val lang = "fr"
     override val supportsLatest = true
 
-    // A stable reader page guaranteed to carry the navigation dropdowns and latest section.
-    private val catalogPage = "$baseUrl/lecture-en-ligne-one-piece"
+    private val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT)
 
     // Popular
 
-    override fun popularMangaRequest(page: Int): Request = GET(catalogPage, headers)
+    // The home page carries both the whole catalogue and the latest releases.
+    override fun popularMangaRequest(page: Int): Request = GET("$baseUrl/", headers)
 
-    override fun popularMangaParse(response: Response): MangasPage {
-        val document = response.asJsoup()
-        // #header-image holds two <select> dropdowns: [0] chapter numbers for the
-        // current manga, [1] the full manga catalog (used here).
-        val mangas = document.select("#header-image select").getOrNull(1)
-            ?.select("option")
-            ?.map { option ->
-                SManga.create().apply {
-                    title = option.text()
-                    setUrlWithoutDomain(option.attr("abs:value"))
-                    thumbnail_url = thumbnailFromPath(url)
-                }
-            }
-            .orEmpty()
+    override fun popularMangaParse(response: Response): MangasPage = parseCatalogue(response, "")
+
+    private fun parseCatalogue(response: Response, query: String): MangasPage {
+        val mangas = response.asJsoup().select("#cat-grid li.cat-item")
+            .map { mangaFromSlug(it.attr("data-slug"), it.selectFirst(".cat-name")!!.text()) }
+            .filter { it.title.contains(query, ignoreCase = true) }
         return MangasPage(mangas, false)
     }
 
     // Latest
 
-    override fun latestUpdatesRequest(page: Int): Request = GET(catalogPage, headers)
+    override fun latestUpdatesRequest(page: Int): Request = popularMangaRequest(page)
 
     override fun latestUpdatesParse(response: Response): MangasPage {
-        val document = response.asJsoup()
-        val mangas = document.select("#main_hot_ul li").mapNotNull { li ->
-            val a = li.selectFirst("a.hot_manga_img") ?: return@mapNotNull null
-            SManga.create().apply {
-                title = a.attr("title").removeSuffix(" Scan")
-                setUrlWithoutDomain(a.attr("abs:href"))
-                thumbnail_url = a.selectFirst("img")?.attr("abs:src")
-            }
+        val mangas = response.asJsoup().select("#sorties li.release a").map {
+            mangaFromSlug(it.attr("href").trim('/').substringBefore('/'), it.selectFirst(".release-name")!!.text())
         }
         return MangasPage(mangas, false)
     }
@@ -65,85 +55,110 @@ class Lelscan : HttpSource() {
     // The query is encoded as a URL fragment so it is not sent to the server
     // but is still accessible via response.request.url.fragment.
 
-    override fun searchMangaRequest(page: Int, query: String, filters: FilterList): Request = GET("$catalogPage#${query.trim()}", headers)
+    override fun searchMangaRequest(page: Int, query: String, filters: FilterList): Request = GET("$baseUrl/#${query.trim()}", headers)
 
-    override fun searchMangaParse(response: Response): MangasPage {
-        val query = response.request.url.fragment.orEmpty()
-        val document = response.asJsoup()
-        val mangas = document.select("#header-image select").getOrNull(1)
-            ?.select("option")
-            ?.filter { it.text().contains(query, ignoreCase = true) }
-            ?.map { option ->
-                SManga.create().apply {
-                    title = option.text()
-                    setUrlWithoutDomain(option.attr("abs:value"))
-                    thumbnail_url = thumbnailFromPath(url)
-                }
-            }
-            .orEmpty()
-        return MangasPage(mangas, false)
-    }
+    override fun searchMangaParse(response: Response): MangasPage = parseCatalogue(response, response.request.url.fragment.orEmpty())
 
     // Details
 
+    override fun mangaDetailsRequest(manga: SManga): Request = GET("$baseUrl/${slugFromUrl(manga.url)}/", headers)
+
     override fun mangaDetailsParse(response: Response): SManga {
         val document = response.asJsoup()
-        // The second breadcrumb div holds "Lecture en ligne {Title}".
-        val breadcrumb = document.select("#header-image h2 div").getOrNull(1)
-            ?.selectFirst("span[itemprop=title]")?.text().orEmpty()
         return SManga.create().apply {
-            title = breadcrumb.removePrefix("Lecture en ligne ")
-            thumbnail_url = baseUrl + document.selectFirst("meta[property=og:image]")?.attr("content")
+            title = document.selectFirst("h1.hero-title")!!.text()
+            thumbnail_url = document.selectFirst(".hero-cover img")?.attr("abs:src")
             status = SManga.UNKNOWN
-            initialized = true
         }
     }
 
     // Chapters
 
+    override fun chapterListRequest(manga: SManga): Request = mangaDetailsRequest(manga)
+
     override fun chapterListParse(response: Response): List<SChapter> {
-        val document = response.asJsoup()
-        // The first <select> in #header-image is the chapter dropdown (descending order).
-        return document.select("#header-image select").getOrNull(0)
-            ?.select("option")
-            ?.map { option ->
-                val chapterNum = option.text().toFloatOrNull() ?: -1f
-                SChapter.create().apply {
-                    setUrlWithoutDomain(option.attr("abs:value"))
-                    name = "Chapitre ${chapterNum.toString().removeSuffix(".0")}"
-                    chapter_number = chapterNum
-                    date_upload = 0L
-                }
+        val slug = response.request.url.pathSegments.first()
+        return response.asJsoup().select("#chap-list li.chap").map { element ->
+            val number = element.attr("data-c")
+            SChapter.create().apply {
+                url = "/scan-$slug/$number"
+                name = "Chapitre $number"
+                chapter_number = number.toFloatOrNull() ?: -1f
+                date_upload = dateFormat.tryParse(element.selectFirst("time")?.attr("datetime"))
             }
-            .orEmpty()
+        }
     }
 
     // Pages
 
-    override fun pageListRequest(chapter: SChapter): Request = GET("$baseUrl${chapter.url}/1", headers)
-
-    override fun pageListParse(response: Response): List<Page> {
-        val document = response.asJsoup()
-        // #navigation on a chapter reader page is a "Prec 1 2 3 ... Suiv" pagination bar
-        // (no <select> here); keep only the numbered links to get one URL per page.
-        return document.select("#navigation a")
-            .filter { it.text().toIntOrNull() != null }
-            .mapIndexed { index, a ->
-                Page(index, url = a.attr("abs:href"))
-            }
+    override fun pageListRequest(chapter: SChapter): Request {
+        val (slug, number) = chapter.url.removePrefix("/scan-").split("/")
+        return GET("$baseUrl/$slug/chapitre-$number/", headers)
     }
 
-    override fun imageUrlParse(response: Response): String = response.asJsoup().selectFirst("#image img")?.attr("abs:src").orEmpty()
+    override fun pageListParse(response: Response): List<Page> {
+        // A chapter that is gone redirects to the last one of the manga.
+        if (response.priorResponse?.isRedirect == true) {
+            throw Exception("Ce chapitre n'est plus disponible sur le site")
+        }
+        return response.asJsoup()
+            .selectFirst("script#reader-data")!!.data()
+            .parseAs<ReaderDto>().pages
+            .mapIndexed { index, page -> Page(index, imageUrl = baseUrl + page.src) }
+    }
+
+    override fun imageUrlParse(response: Response): String = throw UnsupportedOperationException()
 
     // Helpers
 
-    // Derives the thumbnail URL from the manga's lecture path.
-    // /lecture-en-ligne-one-piece       → /mangas/one-piece/thumb_cover.jpg
-    // /lecture-ligne-naruto.php         → /mangas/naruto/thumb_cover.jpg
-    private fun thumbnailFromPath(mangaPath: String): String {
-        val slug = mangaPath
-            .replace(Regex("/lecture-(?:en-ligne|ligne)-"), "")
-            .removeSuffix(".php")
-        return "$baseUrl/mangas/$slug/thumb_cover.jpg"
+    // The site now uses /<slug>/ and /<slug>/chapitre-<number>/. Entries keep the
+    // addresses of the old layout so that they still match the ones already saved.
+    private fun mangaFromSlug(slug: String, name: String) = SManga.create().apply {
+        title = name
+        url = when (slug) {
+            in LIGNE_PHP_SLUGS -> "/lecture-ligne-$slug.php"
+            in EN_LIGNE_PHP_SLUGS -> "/lecture-en-ligne-$slug.php"
+            else -> "/lecture-en-ligne-$slug"
+        }
+        thumbnail_url = "$baseUrl/mangas/$slug/thumb_cover.jpg"
+    }
+
+    private fun slugFromUrl(url: String): String = url.substringAfter("ligne-").removeSuffix(".php")
+
+    companion object {
+        private val LIGNE_PHP_SLUGS = setOf(
+            "assassination-classroom",
+            "bleach",
+            "d-gray-man",
+            "dr-stone",
+            "dragon-ball-super",
+            "fairy-tail",
+            "gintama",
+            "hunter-x-hunter",
+            "kaiju-no-8",
+            "my-hero-academia",
+            "naruto",
+            "naruto-gaiden",
+            "one-punch-man",
+            "shingeki-no-kyojin",
+            "the-seven-deadly-sins",
+            "tokyo-ghoul-re",
+            "tokyo-shinobi-squad",
+            "toriko",
+        )
+
+        private val EN_LIGNE_PHP_SLUGS = setOf(
+            "beelzebub",
+            "black-clover",
+            "boruto",
+            "four-knights-of-the-apocalypse",
+            "gantz",
+            "jujutsu-kaisen",
+            "kingdom",
+            "magi",
+            "soul-eater",
+            "the-breaker-new-waves",
+            "tokyo-revengers",
+        )
     }
 }
