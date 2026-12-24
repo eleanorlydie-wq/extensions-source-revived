@@ -20,6 +20,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import rx.Observable
+import java.io.IOException
 import java.time.Instant
 
 class YugenMangas :
@@ -38,7 +39,7 @@ class YugenMangas :
 
     private val defaultBaseUrl: String = "https://beta.taimumangas.com"
 
-    private val apiUrl: String = "https://apiv2.taimumangas.com"
+    private val apiUrl: String = "https://api.taimumangas.com"
 
     override val lang = "pt-BR"
 
@@ -47,7 +48,6 @@ class YugenMangas :
     private val preferences by getPreferencesLazy()
 
     override val client: OkHttpClient = network.client.newBuilder()
-        .rateLimit(2)
         .rateLimit(2) { it.host == apiUrlHost }
         .build()
 
@@ -99,16 +99,18 @@ class YugenMangas :
     // ================================ Search =======================================
 
     override fun searchMangaRequest(page: Int, query: String, filters: FilterList): Request {
-        val url = "$apiUrl/api/v1/reader/search".toHttpUrl().newBuilder()
-            .addQueryParameter("q", query)
-            .build()
-        return GET(url, headers)
+        // The "search" address of the API returns only the first 10 matches
+        val url = "$apiUrl/api/v1/reader/library".toHttpUrl().newBuilder()
+            .addQueryParameter("page", page.toString())
+            .addQueryParameter("per_page", "24")
+            .addQueryParameter("adult", "true")
+        if (query.isNotBlank()) {
+            url.addQueryParameter("q", query)
+        }
+        return GET(url.build(), headers)
     }
 
-    override fun searchMangaParse(response: Response): MangasPage {
-        val dto = response.parseAs<SearchResponse>()
-        return MangasPage(dto.series.map(SeriesSummaryDto::toSManga), false)
-    }
+    override fun searchMangaParse(response: Response): MangasPage = popularMangaParse(response)
 
     // ================================ Details =======================================
 
@@ -124,8 +126,10 @@ class YugenMangas :
         val chapters = mutableListOf<SChapter>()
         var page = 1
         while (true) {
-            val response = client.newCall(chapterListRequest(manga, page)).execute()
-            val dto = response.parseAs<ChaptersResponse>()
+            val dto = client.newCall(chapterListRequest(manga, page)).execute().use {
+                if (!it.isSuccessful) throw IOException("HTTP error ${it.code}")
+                it.parseAs<ChaptersResponse>()
+            }
             chapters += dto.items.map { it.toSChapter() }
             if (!dto.hasMore) break
             page++
@@ -136,6 +140,7 @@ class YugenMangas :
     private fun chapterListRequest(manga: SManga, page: Int): Request {
         val url = "$apiUrl/api/v1/reader/series/${manga.identifier()}/chapters".toHttpUrl().newBuilder()
             .addQueryParameter("page", page.toString())
+            .addQueryParameter("per_page", "100")
             .build()
         return GET(url, headers)
     }

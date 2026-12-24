@@ -16,11 +16,6 @@ class LibraryResponse(
 }
 
 @Serializable
-class SearchResponse(
-    val series: List<SeriesSummaryDto> = emptyList(),
-)
-
-@Serializable
 class SeriesSummaryDto(
     val identifier: String,
     val title: String = "",
@@ -84,7 +79,7 @@ class SeriesDetailDto(
             "ongoing" -> SManga.ONGOING
             "finished" -> SManga.COMPLETED
             "hiatus" -> SManga.ON_HIATUS
-            "canceled" -> SManga.CANCELLED
+            "dropped", "canceled" -> SManga.CANCELLED
             else -> SManga.UNKNOWN
         }
     }
