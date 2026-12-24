@@ -43,7 +43,8 @@ class ComicBoost : HttpSource() {
 
     override fun popularMangaParse(response: Response): MangasPage {
         val document = response.asJsoup()
-        val mangas = document.select(".book-list-item").map {
+        // The menu has a list of recently read titles with the same item class
+        val mangas = document.select(".layout-result .book-list-item").map {
             SManga.create().apply {
                 val thumbWrapper = it.selectFirst(".book-list-item-thum-wrapper")!!
                 setUrlWithoutDomain(thumbWrapper.absUrl("href"))
@@ -73,7 +74,7 @@ class ComicBoost : HttpSource() {
                 it.text().replace(Regex("^(原作|漫画|作画|キャラクター原案|原案)："), "")
             }
             description = document.selectFirst(".comic-description-text")?.text()
-            genre = document.select(".tag-list .tag").joinToString { it.text() }
+            genre = document.select(".comic-main-right .tag-list .tag").joinToString { it.text() }
             thumbnail_url = document.selectFirst(".comic-main-thum-wrapper img")?.absUrl("src")
         }
     }
@@ -87,7 +88,8 @@ class ComicBoost : HttpSource() {
                     val title = element.selectFirst(".title")!!.text()
                     val isPaid = element.selectFirst(".coin") != null
                     name = if (isPaid) "🔒 $title" else title
-                    setUrlWithoutDomain(element.absUrl("href"))
+                    // Paid chapters have "javascript:void(0);" as their link
+                    url = "/product/${element.attr("data-id")}"
                     date_upload = dateFormat.tryParse(element.selectFirst(".update-date")?.text())
                 }
             }
@@ -102,6 +104,10 @@ class ComicBoost : HttpSource() {
 
             val request = GET(baseUrl + nextUrl, headers)
             val nextResponse = client.newCall(request).execute()
+            if (!nextResponse.isSuccessful) {
+                nextResponse.close()
+                throw Exception("HTTP error ${nextResponse.code}")
+            }
             document = nextResponse.asJsoup()
         }
         return chapters
