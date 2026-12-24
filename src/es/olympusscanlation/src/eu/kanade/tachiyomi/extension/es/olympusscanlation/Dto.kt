@@ -2,9 +2,10 @@ package eu.kanade.tachiyomi.extension.es.olympusscanlation
 
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
+import keiyoushi.utils.tryParse
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import java.text.ParseException
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import java.text.SimpleDateFormat
 
 @Serializable
@@ -47,13 +48,13 @@ class MangaDto(
     private val status: MangaStatusDto? = null,
     private val genres: List<FilterDto>? = null,
 ) {
-    fun toSManga() = SManga.create().apply {
+    fun toSManga(baseUrl: String) = SManga.create().apply {
         title = name
         url = id.toString()
-        thumbnail_url = cover
+        thumbnail_url = cover?.let { baseUrl.toHttpUrl().resolve(it)?.toString() }
     }
 
-    fun toSMangaDetails() = toSManga().apply {
+    fun toSMangaDetails(baseUrl: String) = toSManga(baseUrl).apply {
         description = summary
         status = parseStatus()
         genre = genres?.joinToString { it.name.trim() }
@@ -88,10 +89,10 @@ class LatestMangaDto(
     private val cover: String? = null,
     val type: String? = null,
 ) {
-    fun toSManga() = SManga.create().apply {
+    fun toSManga(baseUrl: String) = SManga.create().apply {
         title = name
         url = id.toString()
-        thumbnail_url = cover
+        thumbnail_url = cover?.let { baseUrl.toHttpUrl().resolve(it)?.toString() }
     }
 }
 
@@ -107,27 +108,17 @@ class PayloadChapterDto(var data: List<ChapterDto>, val meta: MetaDto)
 class ChapterDto(
     private val id: Int,
     private val name: String,
-    @SerialName("published_at") private val date: String,
+    @SerialName("published_at") private val date: String?,
 ) {
     fun toSChapter(mangaId: String, dateFormat: SimpleDateFormat) = SChapter.create().apply {
         name = "Capitulo ${this@ChapterDto.name}"
         url = "$mangaId/$id"
-        date_upload = try {
-            dateFormat.parse(date)!!.time
-        } catch (e: ParseException) {
-            0L
-        }
+        date_upload = dateFormat.tryParse(date)
     }
 }
 
 @Serializable
 class MetaDto(val total: Int)
-
-@Serializable
-class PayloadPagesDto(val chapter: PageDto)
-
-@Serializable
-class PageDto(val pages: List<String>)
 
 @Serializable
 class MangaStatusDto(

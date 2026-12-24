@@ -32,7 +32,6 @@ class OlympusScanlation :
     HttpSource(),
     ConfigurableSource {
     private val fetchedDomainUrlHost by lazy { fetchedDomainUrl.toHttpUrl().host }
-    private val apiBaseUrlHost by lazy { apiBaseUrl.toHttpUrl().host }
 
     override val versionId = 3
     private val isCi = System.getenv("CI") == "true"
@@ -61,10 +60,6 @@ class OlympusScanlation :
         }
     }
 
-    private val apiBaseUrl by lazy {
-        fetchedDomainUrl.replace("https://", "https://dashboard.")
-    }
-
     override val lang: String = "es"
     override val name: String = "Olympus Scanlation"
 
@@ -83,8 +78,8 @@ class OlympusScanlation :
 
     override val client by lazy {
         val client = network.client.newBuilder()
-            .rateLimit(1, 2.seconds) { it.host == fetchedDomainUrlHost }
-            .rateLimit(2, 1.seconds) { it.host == apiBaseUrlHost }
+            // Covers are served from the same host and must not wait for their turn
+            .rateLimit(2, 1.seconds) { it.host == fetchedDomainUrlHost && !it.encodedPath.startsWith("/img/") }
             .build()
 
         return@lazy client
@@ -130,11 +125,6 @@ class OlympusScanlation :
         preferences.slugMap += newSlugMap
     }
 
-    override fun fetchPopularManga(page: Int): Observable<MangasPage> {
-        fetchSeriesList()
-        return super.fetchPopularManga(page)
-    }
-
     override fun popularMangaRequest(page: Int): Request {
         val apiUrl = "$baseUrl/api/rankings?page=$page&period=total_ranking".toHttpUrl().newBuilder()
             .build()
@@ -148,15 +138,10 @@ class OlympusScanlation :
             .filter { it.type == "comic" }
             .map {
                 slugMap[it.id] = it.slug
-                it.toSManga()
+                it.toSManga(baseUrl)
             }
         preferences.slugMap = slugMap
         return MangasPage(mangaList, hasNextPage = result.hasNextPage())
-    }
-
-    override fun fetchLatestUpdates(page: Int): Observable<MangasPage> {
-        fetchSeriesList()
-        return super.fetchLatestUpdates(page)
     }
 
     override fun latestUpdatesRequest(page: Int): Request {
@@ -171,7 +156,7 @@ class OlympusScanlation :
         val mangaList = result.data.filter { it.type == "comic" }
             .map {
                 slugMap[it.id] = it.slug
-                it.toSManga()
+                it.toSManga(baseUrl)
             }
         preferences.slugMap = slugMap
         return MangasPage(mangaList, result.hasNextPage())
@@ -186,15 +171,18 @@ class OlympusScanlation :
         val filteredList = seriesList.filter { it.name.contains(query, ignoreCase = true) }
         val paginatedList = filteredList.drop((page - 1) * 20).take(20)
         val hasNextPage = page * 20 < filteredList.size
-        return MangasPage(paginatedList.map { it.toSManga() }, hasNextPage)
+        return MangasPage(paginatedList.map { it.toSManga(baseUrl) }, hasNextPage)
     }
 
     override fun searchMangaRequest(page: Int, query: String, filters: FilterList) = throw UnsupportedOperationException()
 
     override fun searchMangaParse(response: Response) = throw UnsupportedOperationException()
 
+    private fun getSlug(mangaId: String): String = preferences.slugMap[mangaId.toInt()]
+        ?: throw Exception("La serie ya no está en el catálogo de $name")
+
     override fun getMangaUrl(manga: SManga): String {
-        val slug = preferences.slugMap[manga.url.toInt()]!!
+        val slug = getSlug(manga.url)
         return "$baseUrl/series/comic-$slug"
     }
 
@@ -204,7 +192,7 @@ class OlympusScanlation :
     }
 
     override fun mangaDetailsRequest(manga: SManga): Request {
-        val slug = preferences.slugMap[manga.url.toInt()]!!
+        val slug = getSlug(manga.url)
 
         val apiUrl = "$baseUrl/api/series/$slug?type=comic"
         return GET(url = apiUrl, headers = headers)
@@ -212,13 +200,13 @@ class OlympusScanlation :
 
     override fun mangaDetailsParse(response: Response): SManga {
         val result = response.parseAs<MangaDetailDto>()
-        return result.data.toSMangaDetails()
+        return result.data.toSMangaDetails(baseUrl)
     }
 
     override fun getChapterUrl(chapter: SChapter): String {
         val mangaId = chapter.url.substringBefore("/")
         val chapterId = chapter.url.substringAfter("/")
-        val mangaSlug = preferences.slugMap[mangaId.toInt()]!!
+        val mangaSlug = getSlug(mangaId)
         return "$baseUrl/capitulo/$chapterId/comic-$mangaSlug"
     }
 
@@ -229,13 +217,13 @@ class OlympusScanlation :
 
     override fun chapterListRequest(manga: SManga): Request {
         val mangaId = manga.url
-        val mangaSlug = preferences.slugMap[mangaId.toInt()]!!
+        val mangaSlug = getSlug(mangaId)
 
         return paginatedChapterListRequest(mangaSlug, mangaId, 1)
     }
 
     private fun paginatedChapterListRequest(mangaSlug: String, mangaId: String, page: Int): Request = GET(
-        url = "$apiBaseUrl/api/series/$mangaSlug/chapters?page=$page&direction=desc&type=comic#$mangaId",
+        url = "$baseUrl/api/series/$mangaSlug/chapters?page=$page&direction=desc&type=comic#$mangaId",
         headers = headers,
     )
 
@@ -251,7 +239,12 @@ class OlympusScanlation :
         while (data.meta.total > resultSize) {
             val newRequest = paginatedChapterListRequest(slug, mangaId, page)
             val newResponse = client.newCall(newRequest).execute()
+            if (!newResponse.isSuccessful) {
+                newResponse.close()
+                throw Exception("Failed to fetch chapter list: HTTP ${newResponse.code}")
+            }
             val newData = newResponse.parseAs<PayloadChapterDto>()
+            if (newData.data.isEmpty()) break
             data.data += newData.data
             resultSize += newData.data.size
             page += 1
@@ -259,17 +252,11 @@ class OlympusScanlation :
         return data.data.map { it.toSChapter(mangaId, dateFormat) }
     }
 
-    override fun pageListRequest(chapter: SChapter): Request {
-        val mangaId = chapter.url.substringBefore("/")
-        val chapterId = chapter.url.substringAfter("/")
-        val mangaSlug = preferences.slugMap[mangaId.toInt()]!!
+    override fun pageListRequest(chapter: SChapter): Request = GET(getChapterUrl(chapter), headers)
 
-        return GET("$baseUrl/api/capitulo/comic-$mangaSlug/$chapterId")
-    }
-
-    override fun pageListParse(response: Response): List<Page> = response.parseAs<PayloadPagesDto>().chapter.pages.mapIndexed { i, img ->
-        Page(i, imageUrl = img)
-    }
+    override fun pageListParse(response: Response): List<Page> = response.asJsoup()
+        .select("main.strip div.panel > img")
+        .mapIndexed { i, img -> Page(i, imageUrl = img.absUrl("src")) }
 
     override fun imageUrlParse(response: Response): String = throw UnsupportedOperationException()
 
