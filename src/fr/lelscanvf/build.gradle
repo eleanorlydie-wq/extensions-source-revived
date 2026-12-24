@@ -2,7 +2,7 @@ ext {
     extName = 'Lelscan-VF'
     extClass = '.LelscanVF'
     themePkg = 'fuzzydoodle'
-    overrideVersionCode = 13
+    overrideVersionCode = 14
 }
 
 apply plugin: "kei.plugins.extension.legacy"
