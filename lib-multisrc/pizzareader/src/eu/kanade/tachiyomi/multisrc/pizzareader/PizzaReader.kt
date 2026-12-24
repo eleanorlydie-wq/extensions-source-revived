@@ -128,14 +128,10 @@ abstract class PizzaReader(
     protected open fun String.toDate(): Long = runCatching { dateParser.parse(this)?.time }
         .getOrNull() ?: 0L
 
-    protected open fun String.toStatus(): Int = when (substring(0, 7)) {
-        "In cors" -> SManga.ONGOING
-        "On goin" -> SManga.ONGOING
-        "Complet" -> SManga.COMPLETED
-        "Conclus" -> SManga.COMPLETED
-        "Conclud" -> SManga.COMPLETED
-        "Licenzi" -> SManga.LICENSED
-        "License" -> SManga.LICENSED
+    protected open fun String.toStatus(): Int = when (trim().take(7).lowercase()) {
+        "in cors", "on goin", "ongoing", "en cour" -> SManga.ONGOING
+        "complet", "conclus", "conclud", "fini", "finishe", "terminé" -> SManga.COMPLETED
+        "licenzi", "license" -> SManga.LICENSED
         else -> SManga.UNKNOWN
     }
 }
