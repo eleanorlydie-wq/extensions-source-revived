@@ -111,11 +111,16 @@ class MangaParkPublisher : HttpSource() {
                 val title = it.selectFirst("p.chapterTitle")!!.text()
                 val isFree = it.selectFirst("div.free-badge img") != null
                 name = if (isFree) "\uD83C\uDD93 $title" else title
-                date_upload = dateFormat.tryParse(it.selectFirst("div.date span")!!.text())
-                chapter_number = it.attr("data-chapter-name").toFloat()
+                // The newest chapters have no date
+                date_upload = dateFormat.tryParse(it.selectFirst("div.date span")?.text())
+                // Not always a number, e.g. "0-1"
+                it.attr("data-chapter-name").toFloatOrNull()?.let { number -> chapter_number = number }
             }
         }.reversed()
     }
+
+    // Chapters have no page of their own, they open inside the title page
+    override fun getChapterUrl(chapter: SChapter): String = baseUrl
 
     override fun pageListRequest(chapter: SChapter): Request {
         val url = "$apiUrl/${chapter.url}".toHttpUrl().newBuilder().build()
@@ -154,7 +159,8 @@ class MangaParkPublisher : HttpSource() {
                 Triple("(ランキング) 総合", "ranking", "all"),
                 Triple("(ランキング) 女性", "ranking", "woman"),
                 Triple("(ランキング) 男性", "ranking", "man"),
-                Triple("(ランキング) 大人向け", "ranking", "adult"),
+                Triple("(ランキング) 急上昇", "ranking", "trend"),
+                Triple("(ランキング) 全話公開", "ranking", "zenkan"),
                 Triple("月曜日", "series", "mon"),
                 Triple("火曜日", "series", "tue"),
                 Triple("水曜日", "series", "wed"),
