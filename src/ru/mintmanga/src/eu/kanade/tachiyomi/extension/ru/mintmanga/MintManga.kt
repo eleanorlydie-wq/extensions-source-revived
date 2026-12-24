@@ -13,8 +13,6 @@ class MintManga : GroupLe("MintManga", "https://2.mintmanga.one", "ru") {
 
     override val baseUrl by lazy { getPrefBaseUrl() }
 
-    override val isNeedAuth = true
-
     override fun getFilterList() = FilterList(
         OrderBy(),
         CategoryList(getCategoryList()),
@@ -35,18 +33,17 @@ class MintManga : GroupLe("MintManga", "https://2.mintmanga.one", "ru") {
         Genre("Онгоинг", "s_ongoing"),
     )
     private fun getMoreList() = listOf(
+        Genre("Анимация", "el_7235"),
         Genre("В цвете", "el_4614"),
         Genre("Веб", "el_1355"),
-        Genre("На экранах", "el_6827"),
-        Genre("Не слэш", "el_1874"),
         Genre("Сборник", "el_1348"),
     )
 
     private fun getAgeList() = listOf(
-        Genre("G", "el_7040"),
+        Genre("G", "el_7317"),
         Genre("NC-17", "el_3969"),
-        Genre("PG", "el_7041"),
-        Genre("PG-13", "el_7046"),
+        Genre("PG", "el_7077"),
+        Genre("PG-13", "el_7072"),
         Genre("R", "el_3968"),
     )
 
@@ -89,10 +86,10 @@ class MintManga : GroupLe("MintManga", "https://2.mintmanga.one", "ru") {
         Genre("сёнэн", "el_1326"),
         Genre("спорт", "el_1321"),
         Genre("сэйнэн", "el_1329"),
-        Genre("сянься", "el_6631"),
         Genre("трагедия", "el_1344"),
         Genre("триллер", "el_1341"),
         Genre("ужасы", "el_1317"),
+        Genre("фемслэш", "el_7315"),
         Genre("фэнтези", "el_1323"),
         Genre("школа", "el_1319"),
         Genre("эротика", "el_1340"),
