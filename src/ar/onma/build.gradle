@@ -2,8 +2,8 @@ ext {
     extName = 'Onma'
     extClass = '.Onma'
     themePkg = 'mmrcms'
-    baseUrl = 'https://onma.top'
-    overrideVersionCode = 4
+    baseUrl = 'https://www.onma.me'
+    overrideVersionCode = 5
     isNsfw = false
 }
 

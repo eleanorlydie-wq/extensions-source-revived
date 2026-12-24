@@ -7,7 +7,7 @@ import org.jsoup.nodes.Document
 class Onma :
     MMRCMS(
         "مانجا اون لاين",
-        "https://onma.top",
+        "https://www.onma.me",
         "ar",
         detailsTitleSelector = ".panel-heading",
     ) {
