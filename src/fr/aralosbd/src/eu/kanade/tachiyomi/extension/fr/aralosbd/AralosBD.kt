@@ -7,6 +7,7 @@ import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
+import keiyoushi.utils.tryParse
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
@@ -130,7 +131,7 @@ class AralosBD : HttpSource() {
         val searchResult = json.decodeFromString<List<AralosBDChapter>>(response.body.string())
 
         val validSearchResults = mutableListOf<AralosBDChapter>()
-        searchResult.filterTo(validSearchResults) { it.chapter_released == "1" }
+        searchResult.filterTo(validSearchResults) { it.chapter_released == 1 }
 
         return validSearchResults.map(::chapterToSChapter)
     }
@@ -170,11 +171,7 @@ class AralosBD : HttpSource() {
     private fun chapterToSChapter(chapter: AralosBDChapter): SChapter = SChapter.create().apply {
         url = "$baseUrl/manga/chapter?id=${chapter.chapter_id}"
         name = chapter.chapter_number + " - " + chapter.chapter_title
-        date_upload = try {
-            DATE_FORMAT.parse(chapter.chapter_release_time)!!.time
-        } catch (e: Exception) {
-            System.currentTimeMillis()
-        }
+        date_upload = DATE_FORMAT.tryParse(chapter.chapter_release_time)
         // chapter_number = // This is a string and it can be 2.5.1 for example
         scanlator = chapter.chapter_translator
     }
@@ -184,9 +181,7 @@ class AralosBD : HttpSource() {
 data class AralosBDSearchManga(
     val icon: String = "",
     val title: String = "",
-    val id: String = "",
-    val read_count: String = "",
-    val chapter_count: String = "",
+    val id: Int = 0,
     val is_favorite: Boolean = false,
     val is_liked: Boolean = false,
 )
@@ -225,7 +220,6 @@ data class AralosBDManga(
     val main_title: String = "",
     val fulldescription: String? = "",
     val description: String = "",
-    val year: String = "",
     val id: Int = 0,
     val alternative_titles: List<AralosBDAlternativeTitle>? = emptyList(),
     val authors: List<AralosBDAuthor>? = emptyList(),
@@ -242,13 +236,11 @@ data class AralosBDChapter(
     val chapter_user: String = "",
     val chapter_title: String = "",
     val chapter_translator: String? = "",
-    val chapter_view_count: String = "",
-    val chapter_like_count: String = "",
     val chapter_date: String = "",
-    val chapter_id: String = "",
+    val chapter_id: Int = 0,
     val chapter_read: Boolean = false,
-    val chapter_released: String = "0",
-    val chapter_release_time: String = "",
+    val chapter_released: Int = 0,
+    val chapter_release_time: String? = "",
 )
 
 @Serializable
