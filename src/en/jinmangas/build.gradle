@@ -2,8 +2,8 @@ ext {
     extName = 'Jinmangas'
     extClass = '.Jinmangas'
     themePkg = 'madara'
-    baseUrl = 'https://mangafree.info'
-    overrideVersionCode = 1
+    baseUrl = 'https://eggplants.net'
+    overrideVersionCode = 2
     isNsfw = true
 }
 
