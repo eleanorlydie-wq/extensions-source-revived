@@ -7,6 +7,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.text.SimpleDateFormat
 import java.util.Locale
+import java.util.TimeZone
 
 @Serializable
 class MangaResponseDto<T>(
@@ -30,17 +31,18 @@ class MangaDto(
     val _id: String,
     val title: String,
     val slug: String,
-    val author: String? = null,
+    val authors: List<AuthorDto>? = emptyList(),
     val description: String? = null,
-    val status: String? = null,
+    val status: Int? = null,
+    val coverImage: String? = null,
     val genres: List<GenreDto>? = emptyList(),
     val alternativeTitles: List<String>? = emptyList(),
 ) {
     fun toSManga(cdnUrl: String) = SManga.create().apply {
         title = this@MangaDto.title
         url = "/manga/$slug"
-        thumbnail_url = "$cdnUrl/$slug/cover-md.webp"
-        author = this@MangaDto.author
+        thumbnail_url = "$cdnUrl/${coverImage ?: "$slug/cover-md.webp"}"
+        author = authors?.joinToString { it.name }
         description = buildString {
             this@MangaDto.description?.let { append(it) }
             this@MangaDto.alternativeTitles?.takeIf { it.isNotEmpty() }?.let {
@@ -49,13 +51,20 @@ class MangaDto(
             }
         }
         status = when (this@MangaDto.status) {
-            "Ongoing" -> SManga.ONGOING
-            "Completed" -> SManga.COMPLETED
+            0, 1 -> SManga.ONGOING
+            2 -> SManga.COMPLETED
+            3 -> SManga.CANCELLED
+            4 -> SManga.ON_HIATUS
             else -> SManga.UNKNOWN
         }
         genre = this@MangaDto.genres?.joinToString { it.name }
     }
 }
+
+@Serializable
+class AuthorDto(
+    val name: String,
+)
 
 @Serializable
 class GenreDto(
@@ -81,7 +90,9 @@ class ChapterDto(
     }
 
     companion object {
-        private val dateFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ROOT)
+        private val dateFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ROOT).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
     }
 }
 

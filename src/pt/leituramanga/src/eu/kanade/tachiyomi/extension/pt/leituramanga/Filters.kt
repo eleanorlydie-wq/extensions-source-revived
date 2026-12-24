@@ -108,8 +108,11 @@ private val genres = listOf(
 
 private val status = listOf(
     Pair("Todos", ""),
-    Pair("Em andamento", "Ongoing"),
-    Pair("Completo", "Completed"),
+    Pair("Em breve", "0"),
+    Pair("Em andamento", "1"),
+    Pair("Completo", "2"),
+    Pair("Cancelado", "3"),
+    Pair("Em pausa", "4"),
 )
 
 private val sort = listOf(

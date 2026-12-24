@@ -16,7 +16,6 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.Response
 import java.io.IOException
-import kotlin.time.Duration.Companion.seconds
 
 class LeituraManga : HttpSource() {
 
@@ -48,7 +47,7 @@ class LeituraManga : HttpSource() {
             }
             response
         }
-        .rateLimit(1, 2.seconds)
+        .rateLimit(2) { it.host == apiUrl.toHttpUrl().host }
         .build()
 
     override fun headersBuilder() = super.headersBuilder()
@@ -57,13 +56,13 @@ class LeituraManga : HttpSource() {
 
     // ================= Popular ==================
 
-    override fun popularMangaRequest(page: Int) = GET("$apiUrl/api/manga/?sort=view&limit=24&page=$page", headers)
+    override fun popularMangaRequest(page: Int) = GET("$apiUrl/api/manga/?contentType=comic&sort=view&limit=24&page=$page", headers)
 
     override fun popularMangaParse(response: Response) = latestUpdatesParse(response)
 
     // ================= Latest ==================
 
-    override fun latestUpdatesRequest(page: Int) = GET("$apiUrl/api/manga/?sort=time&limit=24&page=$page", headers)
+    override fun latestUpdatesRequest(page: Int) = GET("$apiUrl/api/manga/?contentType=comic&sort=time&limit=24&page=$page", headers)
 
     override fun latestUpdatesParse(response: Response): MangasPage {
         val result = response.parseAs<MangaResponseDto<MangaListDto>>()
@@ -76,6 +75,7 @@ class LeituraManga : HttpSource() {
 
     override fun searchMangaRequest(page: Int, query: String, filters: FilterList): Request {
         val url = "$apiUrl/api/manga/".toHttpUrl().newBuilder()
+            .addQueryParameter("contentType", "comic")
             .addQueryParameter("limit", "24")
             .addQueryParameter("page", page.toString())
 
@@ -122,12 +122,14 @@ class LeituraManga : HttpSource() {
         val document = response.asJsoup()
         title = document.selectFirst("h1")!!.text()
         description = document.selectFirst("h2:contains(Sinopse) +div p")?.text()
-        author = document.selectFirst("h2:contains(Informações) +div p:contains(Autor)")?.text()?.substringAfter(":")
+        author = document.selectFirst("h2:contains(Informações) +div p:contains(Autor)")?.text()?.substringAfter(":")?.trim()
         genre = document.select("h2 + div > a[href*=genre]").joinToString { it.text() }
 
         status = when (document.selectFirst("h2:contains(Informações) +div p:contains(Status)")?.text()?.substringAfter(":")?.trim()?.lowercase()) {
-            "ongoing" -> SManga.ONGOING
-            "completed" -> SManga.COMPLETED
+            "ongoing", "em andamento", "em breve" -> SManga.ONGOING
+            "completed", "completo" -> SManga.COMPLETED
+            "cancelado" -> SManga.CANCELLED
+            "em pausa" -> SManga.ON_HIATUS
             else -> SManga.UNKNOWN
         }
 
@@ -152,8 +154,8 @@ class LeituraManga : HttpSource() {
 
         val slug = response.request.url.pathSegments.last { it.isNotEmpty() }
 
-        // Using the exact limit from the frontend so we get the 80/min limit instead of the default 3/min limit
-        val request = GET("$apiUrl/api/chapter/get-by-manga-id?mangaId=$mangaId&page=1&limit=9007199254740991", headers)
+        // Same request as the frontend, asking with a huge "limit" instead gets rate limited
+        val request = GET("$apiUrl/api/chapter/get-by-manga-id?mangaId=$mangaId&all=true", headers)
         val result = client.newCall(request).execute().parseAs<MangaResponseDto<ChapterListDto>>()
 
         return result.data.data.map { it.toSChapter(slug) }
