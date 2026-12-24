@@ -11,6 +11,7 @@ class CategoryFilter :
             Pair("Persahabatan", "persahabatan"),
             Pair("Anak Islami", "anak-islami"),
             Pair("Horor dan Misteri", "horor-dan-misteri"),
+            Pair("Keluarga", "keluarga"),
         ),
     )
 

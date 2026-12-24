@@ -1,7 +1,7 @@
 ext {
     extName = 'Komik Next G Online'
     extClass = '.KomikNextGOnline'
-    extVersionCode = 2
+    extVersionCode = 3
     isNsfw = false
 }
 

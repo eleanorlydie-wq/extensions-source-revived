@@ -12,6 +12,7 @@ import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.tryParse
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.Response
@@ -28,26 +29,22 @@ class KomikNextGOnline : HttpSource() {
 
     override val supportsLatest = false
 
-    private val dateFormat = SimpleDateFormat("MMMM d, yyyy", Locale.US)
+    private val dateFormat = SimpleDateFormat("MMMM d, yyyy", Locale("id"))
 
     // ======================== Popular ========================
-    override fun popularMangaRequest(page: Int): Request {
-        val url = baseUrl.toHttpUrl().newBuilder().apply {
-            if (page > 1) {
-                addQueryParameter("comics_paged", page.toString())
-            }
-        }.build()
-        return GET(url, headers)
-    }
+    override fun popularMangaRequest(page: Int): Request = GET(searchUrl(page, ""), headers)
 
-    override fun popularMangaParse(response: Response): MangasPage {
-        val document = response.asJsoup()
+    override fun popularMangaParse(response: Response): MangasPage = searchMangaParse(response)
 
-        val mangas = document.select("#left-content ul#comic-list li.comic").map(::mangaFromElement)
-        val hasNextPage = document.selectFirst("a.next.page-numbers") != null
-
-        return MangasPage(mangas, hasNextPage)
-    }
+    // The home page only shows a few comics; an empty search lists all of them, newest first
+    private fun searchUrl(page: Int, query: String): HttpUrl = baseUrl.toHttpUrl().newBuilder().apply {
+        if (page > 1) {
+            addPathSegment("page")
+            addPathSegment(page.toString())
+        }
+        addQueryParameter("s", query)
+        addQueryParameter("post_type", "comic")
+    }.build()
 
     private fun mangaFromElement(element: Element): SManga = SManga.create().apply {
         val titleElement = element.selectFirst(".comic-title, .entry-title")!!
@@ -63,27 +60,15 @@ class KomikNextGOnline : HttpSource() {
 
     // ======================== Search ========================
     override fun searchMangaRequest(page: Int, query: String, filters: FilterList): Request {
-        val url = if (query.isNotBlank()) {
-            baseUrl.toHttpUrl().newBuilder().apply {
-                if (page > 1) {
-                    addPathSegment("page")
-                    addPathSegment(page.toString())
-                }
-                addQueryParameter("s", query)
-            }.build()
-        } else {
-            val filter = filters.firstInstanceOrNull<UriPartFilter>()
-            val filterUrl = if (filter != null && filter.state != 0) {
-                "$baseUrl/${filter.toUriPart()}".toHttpUrl().newBuilder()
-            } else {
-                baseUrl.toHttpUrl().newBuilder()
-            }
-
-            filterUrl.apply {
+        val filter = filters.firstInstanceOrNull<UriPartFilter>()
+        val url = if (query.isBlank() && filter != null && filter.state != 0) {
+            "$baseUrl/${filter.toUriPart()}/".toHttpUrl().newBuilder().apply {
                 if (page > 1) {
                     addQueryParameter("comics_paged", page.toString())
                 }
             }.build()
+        } else {
+            searchUrl(page, query)
         }
 
         return GET(url, headers)
@@ -93,7 +78,7 @@ class KomikNextGOnline : HttpSource() {
         val document = response.asJsoup()
 
         val mangas = document.select("#left-content ul#comic-list li.comic, #left-content article.comic").map(::mangaFromElement)
-        val hasNextPage = document.selectFirst("a.next.page-numbers") != null
+        val hasNextPage = document.selectFirst("a.next.page-numbers, .nav-links .nav-previous a") != null
 
         return MangasPage(mangas, hasNextPage)
     }
