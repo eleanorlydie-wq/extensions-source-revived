@@ -202,9 +202,10 @@ abstract class GreenShit :
 
                 is SortFilter -> url.addQueryParameterIfNotEmpty("orderBy", getSortFilterOptions()[filter.state].second)
 
-                is TagsFilter -> filter.state.filter { it.state }.forEach { tag ->
-                    url.addQueryParameter("tag_ids", tag.value)
-                }
+                is TagsFilter -> url.addQueryParameterIfNotEmpty(
+                    "tag_ids",
+                    filter.state.filter { it.state }.joinToString(",") { it.value },
+                )
 
                 else -> {}
             }
@@ -404,9 +405,9 @@ abstract class GreenShit :
     override fun fetchPageList(chapter: SChapter): Observable<List<Page>> = client.newCall(pageListRequest(chapter))
         .asObservable()
         .flatMap { response: Response ->
-            if (response.code == 403) {
+            if (!response.isSuccessful) {
                 val message = runCatching { response.parseAs<GreenShitErrorDto>().message }
-                    .getOrElse { "Faça login" }
+                    .getOrElse { if (response.code == 403) "Faça login" else "Erro HTTP ${response.code}" }
                 response.close()
                 throw Exception(message)
             }

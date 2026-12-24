@@ -6,11 +6,18 @@ import eu.kanade.tachiyomi.source.model.SManga
 import keiyoushi.utils.tryParse
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNames
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonTransformingSerializer
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.put
 import org.jsoup.Jsoup
 import java.text.SimpleDateFormat
 import java.util.Locale
-import java.util.TimeZone
 
 @Serializable
 data class GreenShitLoginRequestDto(
@@ -73,12 +80,27 @@ data class GreenShitPageSrcDto(
     val mime: String? = null,
 )
 
+// Pages come either as objects or as plain addresses
+private object PageListSerializer :
+    JsonTransformingSerializer<List<GreenShitPageSrcDto>>(ListSerializer(GreenShitPageSrcDto.serializer())) {
+    override fun transformDeserialize(element: JsonElement) = JsonArray(
+        element.jsonArray.map { page ->
+            when (page) {
+                is JsonPrimitive -> buildJsonObject { put("src", page.content) }
+                else -> page
+            }
+        },
+    )
+}
+
 @Serializable
 data class GreenShitChapterDetailDto(
     @SerialName("cap_id") val id: Int,
     @SerialName("cap_nome") val name: String,
     @SerialName("cap_numero") val number: Float? = null,
-    @SerialName("cap_paginas") val pages: List<GreenShitPageSrcDto> = emptyList(),
+    @SerialName("cap_paginas")
+    @Serializable(PageListSerializer::class)
+    val pages: List<GreenShitPageSrcDto> = emptyList(),
     @SerialName("obra") val manga: GreenShitMangaDto? = null,
 )
 
@@ -131,10 +153,10 @@ fun GreenShitMangaDto.toSManga(cdnUrl: String, isDetails: Boolean = false): SMan
 
     status?.let {
         sManga.status = when (it.name.lowercase()) {
-            "Em Andamento", "ATIVO" -> SManga.ONGOING
-            "Concluído" -> SManga.COMPLETED
-            "Hiato" -> SManga.ON_HIATUS
-            "Cancelado" -> SManga.CANCELLED
+            "em andamento", "ativo" -> SManga.ONGOING
+            "concluído", "completo" -> SManga.COMPLETED
+            "hiato" -> SManga.ON_HIATUS
+            "cancelado" -> SManga.CANCELLED
             else -> SManga.UNKNOWN
         }
     }
@@ -145,7 +167,7 @@ fun GreenShitChapterSimpleDto.toSChapter(): SChapter = SChapter.create().apply {
     name = locked + this@toSChapter.name
     chapter_number = number ?: 0f
     url = "/capitulo/$id"
-    date_upload = dateFormat.tryParse(createdAt)
+    date_upload = dateFormat.tryParse(createdAt?.replace(fractionRegex, ""))
 }
 
 fun GreenShitChapterDetailDto.toPageList(cdnUrl: String): List<Page> {
@@ -158,8 +180,8 @@ fun GreenShitChapterDetailDto.toPageList(cdnUrl: String): List<Page> {
     }
 }
 
+private val fractionRegex = Regex("""\.\d+""")
+
 private val dateFormat by lazy {
-    SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
-        timeZone = TimeZone.getTimeZone("UTC")
-    }
+    SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.US)
 }
