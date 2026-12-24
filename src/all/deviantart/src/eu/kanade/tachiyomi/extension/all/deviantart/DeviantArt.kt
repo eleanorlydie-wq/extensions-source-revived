@@ -46,9 +46,24 @@ class DeviantArt :
         SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.ENGLISH)
     }
 
-    override fun popularMangaRequest(page: Int): Request = throw UnsupportedOperationException(SEARCH_FORMAT_MSG)
+    override fun popularMangaRequest(page: Int): Request = GET("$backendBaseUrl/rss.xml?type=deviation", headers)
 
-    override fun popularMangaParse(response: Response): MangasPage = throw UnsupportedOperationException(SEARCH_FORMAT_MSG)
+    override fun popularMangaParse(response: Response): MangasPage {
+        // The feed lists single arts, so show the gallery of the artist behind each one
+        val mangas = response.asJsoupXml().select("item").map { item ->
+            val username = item.selectFirst("link")!!.text().toHttpUrl().pathSegments[0]
+            val artistName = item.selectFirst("media|credit")?.text() ?: username
+
+            SManga.create().apply {
+                url = "/$username/gallery/all"
+                title = getMangaTitle(artistName, "All")
+                author = artistName
+                thumbnail_url = item.selectFirst("media|content")?.absUrl("url")
+            }
+        }
+
+        return MangasPage(mangas.distinctBy { it.url }, false)
+    }
 
     override fun fetchSearchManga(page: Int, query: String, filters: FilterList): Observable<MangasPage> {
         if (query.startsWith("https://")) {
@@ -57,8 +72,9 @@ class DeviantArt :
                 throw Exception("Unsupported url")
             }
             val username = url.pathSegments[0]
-            val folderId = url.pathSegments[2]
-            return super.fetchSearchManga(page, "gallery:$username/$folderId", filters)
+            val folderId = url.pathSegments.getOrNull(2)?.takeIf { it.isNotEmpty() && it != "all" }
+            val gallery = if (folderId == null) username else "$username/$folderId"
+            return super.fetchSearchManga(page, "gallery:$gallery", filters)
         }
         return super.fetchSearchManga(page, query, filters)
     }
@@ -83,24 +99,25 @@ class DeviantArt :
 
     override fun mangaDetailsParse(response: Response): SManga {
         val document = response.asJsoup()
-        val gallery = document.selectFirst("#sub-folder-gallery")
-
-        // If manga is sub-gallery then use sub-gallery name, else use gallery name
-        val galleryName = gallery?.selectFirst("._2vMZg + ._2vMZg")?.text()?.substringBeforeLast(" ")
-            ?: gallery?.selectFirst("[aria-haspopup=listbox] > div")!!.ownText()
-        val artistInTitle = (preferences.artistInTitle == ArtistInTitle.ALWAYS.name) ||
-            ((preferences.artistInTitle == ArtistInTitle.ONLY_ALL_GALLERIES.name) && (galleryName == "All"))
+        val gallery = document.selectFirst("#sub-folder-gallery")!!
+        val galleryName = gallery.selectFirst("[aria-haspopup=listbox] > div")!!.ownText()
+        // "{artist}'s Gallery on DeviantArt" or "{folder} by {artist} on DeviantArt"
+        val artistName = document.title().removeSuffix(" on DeviantArt").removeSuffix("'s Gallery").substringAfterLast(" by ")
 
         return SManga.create().apply {
             setUrlWithoutDomain(response.request.url.toString())
-            author = document.title().substringBefore(" ")
-            title = when {
-                artistInTitle -> "$author - $galleryName"
-                else -> galleryName
-            }
-            description = gallery?.selectFirst(".legacy-journal")?.wholeText()
-            thumbnail_url = gallery?.selectFirst("img[property=contentUrl]")?.absUrl("src")
+            author = artistName
+            title = getMangaTitle(artistName, galleryName)
+            description = gallery.selectFirst(".legacy-journal, [data-editor-viewer]")?.wholeText()
+            thumbnail_url = gallery.selectFirst("img[property=contentUrl]")?.absUrl("src")
         }
+    }
+
+    private fun getMangaTitle(artistName: String, galleryName: String): String {
+        val artistInTitle = (preferences.artistInTitle == ArtistInTitle.ALWAYS.name) ||
+            ((preferences.artistInTitle == ArtistInTitle.ONLY_ALL_GALLERIES.name) && (galleryName == "All"))
+
+        return if (artistInTitle) "$artistName - $galleryName" else galleryName
     }
 
     override fun chapterListRequest(manga: SManga): Request {
@@ -147,6 +164,8 @@ class DeviantArt :
     }
 
     private fun orderChapterList(chapterList: MutableList<SChapter>) {
+        if (chapterList.isEmpty()) return
+
         // In Mihon's updates tab, chapters are ordered by source instead
         // of chapter number, so to avoid updates being shown in reverse,
         // disregard source order and order chronologically instead
