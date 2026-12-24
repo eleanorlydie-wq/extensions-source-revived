@@ -42,7 +42,8 @@ class Source(
 
 @Serializable
 class LastChapter(
-    val timestamp: Int,
+    // Missing for series whose chapters are all gone
+    val timestamp: Int = 0,
 )
 
 @Serializable
@@ -77,6 +78,8 @@ fun Serie.toDetailedSManga(): SManga = SManga.create().apply {
     status = when (this@toDetailedSManga.status) {
         "En cours" -> SManga.ONGOING
         "Finis", "Fini" -> SManga.COMPLETED
+        "En pause" -> SManga.ON_HIATUS
+        "Annulé" -> SManga.CANCELLED
         else -> SManga.UNKNOWN
     }
     thumbnail_url = this@toDetailedSManga.cover?.urlHq

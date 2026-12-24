@@ -48,7 +48,7 @@ class BigSolo : HttpSource() {
             if (url.host != baseUrl.toHttpUrl().host) {
                 throw Exception("Unsupported url")
             }
-            val slug = url.pathSegments[0]
+            val slug = if (url.pathSegments[0] == "manga") url.pathSegments.getOrNull(1) else url.pathSegments[0]
             return fetchSearchManga(page, "SLUG:$slug", filters)
         }
         return super.fetchSearchManga(page, query, filters)
@@ -56,7 +56,7 @@ class BigSolo : HttpSource() {
 
     override fun searchMangaRequest(page: Int, query: String, filters: FilterList): Request {
         val url = if (query.isNotBlank()) {
-            "$baseUrl/data/series#$query"
+            "$baseUrl/data/series#${query.trim()}"
         } else {
             "$baseUrl/data/series"
         }
@@ -99,7 +99,10 @@ class BigSolo : HttpSource() {
         return GET("$baseUrl/data/series/$slug", headers)
     }
 
-    override fun getMangaUrl(manga: SManga): String = "$baseUrl${manga.url}"
+    // The reader moved below /manga, stored urls stay without it
+    override fun getMangaUrl(manga: SManga): String = "$baseUrl/manga${manga.url}"
+
+    override fun getChapterUrl(chapter: SChapter): String = "$baseUrl/manga${chapter.url}"
 
     override fun mangaDetailsParse(response: Response): SManga {
         val serie = response.parseAs<Serie>()
