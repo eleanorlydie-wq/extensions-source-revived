@@ -8,7 +8,9 @@ const val SERIES_PATH_SEGMENT = "series"
 
 const val API_QUERY_PATH = "/api/query"
 const val API_POST_PATH = "/api/post"
-const val API_CHAPTER_PATH = "/api/chapter"
+const val API_CHAPTERS_PATH = "/api/chapters"
+
+const val CHAPTER_PAGE_SIZE = 500
 
 const val STATUS_FILTER_KEY = "seriesStatus"
 val STATUS_OPTIONS: Options = listOf(
@@ -112,6 +114,51 @@ val GENRE_OPTIONS: Options = listOf(
     "Psychological" to "62",
     "Tragedy" to "63",
     "Gender Bender" to "64",
+    "Streamer" to "405",
+    "office" to "423",
+    "Modern Fantasy" to "424",
+    "super powers" to "586",
+    "mystery" to "588",
+    "Steampunk" to "618",
+    "SciFiAction" to "619",
+    "SciFi" to "621",
+    "cyperpunk" to "622",
+    "edgerunner" to "623",
+    "Neo-Noir" to "624",
+    "Thriller" to "625",
+    "Crime Mystery" to "626",
+    "Survival" to "628",
+    "Corporate Conspiracy" to "629",
+    "Bullying" to "1359",
+    "Delinquents" to "1360",
+    "Twins" to "1361",
+    "Identity Switch" to "1362",
+    "Family" to "1507",
+    "Shonen" to "1557",
+    "Urban" to "1599",
+    "High IQ" to "1600",
+    "Decisive" to "1601",
+    "Ruthless" to "1602",
+    "the death game" to "1623",
+    "the proactive" to "1624",
+    "Hunter" to "1628",
+    "Level Up" to "1629",
+    "Hot-Blooded" to "1656",
+    "Manly" to "1657",
+    "Zombies" to "1658",
+    "Apocalypse" to "1660",
+    "Vampire" to "1667",
+    "Worldbuilding" to "1737",
+    "DeathGame" to "1743",
+    "Refreshing" to "1753",
+    "CompetentMC" to "1754",
+    "Royalty" to "1756",
+    "PeriodPiece" to "1757",
+    "PostApocalyptic" to "1814",
+    "Cyberpunk" to "1816",
+    "Dystopian" to "1817",
+    "Martial_arts" to "2866",
+    "School_life" to "2945",
 ).sortedBy { it.first.trim().lowercase(Locale.ROOT) }
 
 const val POPULAR_ORDER_BY = "totalViews"

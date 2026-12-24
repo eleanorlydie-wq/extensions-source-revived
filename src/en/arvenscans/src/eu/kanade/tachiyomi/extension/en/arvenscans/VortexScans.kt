@@ -10,6 +10,7 @@ import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
+import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import okhttp3.Headers
@@ -19,6 +20,7 @@ import okhttp3.Response
 import rx.Observable
 import java.text.SimpleDateFormat
 import java.util.Locale
+import java.util.TimeZone
 
 class VortexScans :
     HttpSource(),
@@ -33,7 +35,9 @@ class VortexScans :
     private val preferences by getPreferencesLazy()
 
     private val baseHost = baseUrl.toHttpUrl().host
-    private val dateFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ENGLISH)
+    private val dateFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ENGLISH).apply {
+        timeZone = TimeZone.getTimeZone("UTC")
+    }
     private val showLockedChapters
         get() = preferences.getBoolean(SHOW_LOCKED_CHAPTERS_PREF_KEY, SHOW_LOCKED_CHAPTERS_DEFAULT)
 
@@ -99,7 +103,7 @@ class VortexScans :
         val currentPage = response.request.url.queryParameter("page")?.toIntOrNull() ?: 1
         val hasNextPage = payload.totalCount > (currentPage * PER_PAGE)
 
-        val mangas = payload.posts.map { it.toSMangaSummary() }
+        val mangas = payload.posts.filterNot { it.isNovel }.map { it.toSMangaSummary() }
         return MangasPage(mangas, hasNextPage)
     }
 
@@ -136,17 +140,24 @@ class VortexScans :
         return "$baseUrl/$SERIES_PATH_SEGMENT/${slugs.first}/${slugs.second}"
     }
 
-    override fun chapterListRequest(manga: SManga): Request = postRequest(resolvePostId(manga))
+    // The post endpoint no longer lists the chapters, they are served from their own paged endpoint.
+    override fun chapterListRequest(manga: SManga): Request = chaptersRequest(resolvePostId(manga), 0)
 
     override fun chapterListParse(response: Response): List<SChapter> {
-        val payload = response.parseAs<PostResponseDto>()
-        val mangaSlug = payload.post.slug
+        val postId = response.request.url.queryParameter("postId")!!.toInt()
+        var payload = response.parseAs<ChapterPageDto>()
+        val chapters = payload.post.chapters.toMutableList()
 
-        return payload.post.chapters
+        while (payload.post.chapters.isNotEmpty() && chapters.size < payload.totalChapterCount) {
+            payload = client.newCall(chaptersRequest(postId, chapters.size)).execute().parseAs<ChapterPageDto>()
+            chapters += payload.post.chapters
+        }
+
+        return chapters
             .filter { chapter ->
                 showLockedChapters || (chapter.isAccessible != false && chapter.isLocked != true)
             }
-            .map { it.toSChapterModel(mangaSlug, dateFormat) }
+            .map { it.toSChapterModel(dateFormat) }
     }
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
@@ -161,23 +172,17 @@ class VortexScans :
 
     // ========================= Pages =========================
 
-    override fun pageListRequest(chapter: SChapter): Request = chapterRequest(resolveChapterId(chapter))
+    // The chapter endpoint answers 401 "open the chapter on the website", so read the public chapter page.
+    override fun pageListRequest(chapter: SChapter): Request = GET(getChapterUrl(chapter), headers)
 
     override fun pageListParse(response: Response): List<Page> {
-        val payload = response.parseAs<ChapterResponseDto>()
-        val chapter = payload.chapter
-
-        if (chapter.isAccessible == false || chapter.isLocked == true) {
+        val images = response.asJsoup().select("img[data-reader-page-image], .comic-images-wrapper img")
+        if (images.isEmpty()) {
             throw Exception(LOCKED_CHAPTER_MESSAGE)
         }
 
-        val images = chapter.images.sortedBy { it.order ?: Int.MAX_VALUE }
-        if (images.isEmpty()) {
-            throw Exception("No pages found")
-        }
-
         return images.mapIndexed { index, image ->
-            Page(index = index, imageUrl = image.url)
+            Page(index = index, imageUrl = image.absUrl("src"))
         }
     }
 
@@ -219,10 +224,13 @@ class VortexScans :
         return GET(url, apiHeaders)
     }
 
-    private fun chapterRequest(chapterId: Int): Request {
+    private fun chaptersRequest(postId: Int, skip: Int): Request {
         val url = apiUrl.toHttpUrl().newBuilder().apply {
-            encodedPath(API_CHAPTER_PATH)
-            addQueryParameter("chapterId", chapterId.toString())
+            encodedPath(API_CHAPTERS_PATH)
+            addQueryParameter("postId", postId.toString())
+            addQueryParameter("skip", skip.toString())
+            addQueryParameter("take", CHAPTER_PAGE_SIZE.toString())
+            addQueryParameter("order", ORDER_DESC)
         }.build()
 
         return GET(url, apiHeaders)
@@ -234,32 +242,6 @@ class VortexScans :
         val slug = extractMangaSlug(manga.url)
         val summary = findPostBySlug(slug)
         return summary?.id ?: throw Exception("Unable to resolve series id")
-    }
-
-    private fun resolveChapterId(chapter: SChapter): Int {
-        chapter.url.substringAfter('#', "").toIntOrNull()?.let { return it }
-
-        val slugs = extractChapterSlugs(chapter.url)
-            ?: throw Exception("Unable to resolve chapter id")
-
-        val summary = findPostBySlug(slugs.first)
-            ?: throw Exception("Unable to resolve series id")
-
-        return try {
-            client.newCall(postRequest(summary.id)).execute().use { response ->
-                if (!response.isSuccessful) {
-                    throw Exception("Unable to resolve chapter id")
-                }
-
-                val payload = response.parseAs<PostResponseDto>()
-                val chapterDto = payload.post.chapters.firstOrNull { it.slug == slugs.second }
-                    ?: throw Exception("Unable to resolve chapter id")
-
-                chapterDto.id
-            }
-        } catch (_: Exception) {
-            throw Exception("Unable to resolve chapter id")
-        }
     }
 
     private fun findPostBySlug(slug: String): PostSummaryDto? {

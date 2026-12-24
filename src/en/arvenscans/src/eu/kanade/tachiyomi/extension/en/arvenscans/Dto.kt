@@ -17,6 +17,7 @@ class PostSummaryDto(
     val featuredImage: String? = null,
     val seriesStatus: String? = null,
     val genres: List<GenreDto> = emptyList(),
+    val isNovel: Boolean = false,
 )
 
 @Serializable
@@ -42,6 +43,16 @@ class PostDto(
     val seriesType: String? = null,
     val seriesStatus: String? = null,
     val genres: List<GenreDto> = emptyList(),
+)
+
+@Serializable
+class ChapterPageDto(
+    val post: ChapterPagePostDto,
+    val totalChapterCount: Int = 0,
+)
+
+@Serializable
+class ChapterPagePostDto(
     val chapters: List<PostChapterDto> = emptyList(),
 )
 
@@ -54,22 +65,10 @@ class PostChapterDto(
     val createdAt: String,
     val isLocked: Boolean? = null,
     val isAccessible: Boolean? = null,
+    val mangaPost: MangaPostDto,
 )
 
 @Serializable
-class ChapterResponseDto(
-    val chapter: ChapterDto,
-)
-
-@Serializable
-class ChapterDto(
-    val isLocked: Boolean? = null,
-    val isAccessible: Boolean? = null,
-    val images: List<ChapterImageDto> = emptyList(),
-)
-
-@Serializable
-class ChapterImageDto(
-    val url: String,
-    val order: Int? = null,
+class MangaPostDto(
+    val slug: String,
 )
