@@ -4,4 +4,6 @@ import eu.kanade.tachiyomi.multisrc.madara.Madara
 
 class SleepyTranslations : Madara("Sleepy Translations", "https://sleepytranslations.com", "en") {
     override val mangaSubString = "series"
+    override val useNewChapterEndpoint = true
+    override val useLoadMoreRequest = LoadMoreStrategy.Always
 }
