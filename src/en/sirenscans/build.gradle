@@ -2,8 +2,8 @@ ext {
     extName = 'Siren Scans'
     extClass = '.SirenScans'
     themePkg = 'keyoapp'
-    baseUrl = 'https://sirenscans.org'
-    overrideVersionCode = 1
+    baseUrl = 'https://sirenscans.net'
+    overrideVersionCode = 2
     isNsfw = false
 }
 
