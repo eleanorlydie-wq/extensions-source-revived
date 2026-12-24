@@ -13,6 +13,7 @@ import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.util.asJsoup
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.launch
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 import okhttp3.Headers
@@ -20,6 +21,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import okhttp3.Response
+import org.jsoup.nodes.Document
 import rx.Observable
 import java.io.IOException
 
@@ -27,7 +29,7 @@ class AnimeSama : HttpSource() {
 
     override val name = "AnimeSama"
 
-    override val baseUrl = "https://anime-sama.to"
+    override val baseUrl = "https://anime-sama.tv"
 
     override val lang = "fr"
 
@@ -38,7 +40,7 @@ class AnimeSama : HttpSource() {
 
     // ========================= Popular =========================
     override fun popularMangaRequest(page: Int): Request {
-        val url = "$baseUrl/catalogue".toHttpUrl().newBuilder()
+        val url = "$baseUrl/catalogue/".toHttpUrl().newBuilder()
             .addQueryParameter("type[0]", "Scans")
             .addQueryParameter("page", page.toString())
             .build()
@@ -49,12 +51,12 @@ class AnimeSama : HttpSource() {
         val document = response.asJsoup()
         val mangas = document.select("#list_catalog > div").map {
             SManga.create().apply {
-                title = it.select(".card-title").text()
-                setUrlWithoutDomain(it.select("a").attr("href"))
+                title = it.select(".as-carte-titre").text()
+                setUrlWithoutDomain(it.attr("data-url"))
                 thumbnail_url = it.selectFirst("img")?.absUrl("src")
             }
         }
-        val hasNextPage = document.selectFirst("#list_pagination > a.bg-sky-900 + a") != null
+        val hasNextPage = document.selectFirst("#list_pagination .pagi-actuelle + a") != null
         return MangasPage(mangas, hasNextPage)
     }
 
@@ -65,13 +67,12 @@ class AnimeSama : HttpSource() {
         val document = response.asJsoup()
         val mangas = document.select("#containerAjoutsScans > div").map {
             SManga.create().apply {
-                title = it.select(".card-title").text()
-                setUrlWithoutDomain(it.select("a").attr("href").removeSuffix("scan/vf/"))
+                title = it.select(".as-carte-titre").text()
+                setUrlWithoutDomain(it.attr("data-url"))
                 thumbnail_url = it.selectFirst("img")?.absUrl("src")
             }
         }
-        val hasNextPageResult = document.selectFirst("#list_pagination > a.bg-sky-900 + a") != null
-        return MangasPage(mangas, hasNextPageResult)
+        return MangasPage(mangas, false)
     }
 
     // ========================= Search =========================
@@ -92,7 +93,7 @@ class AnimeSama : HttpSource() {
     }
 
     override fun searchMangaRequest(page: Int, query: String, filters: FilterList): Request {
-        val url = "$baseUrl/catalogue".toHttpUrl().newBuilder()
+        val url = "$baseUrl/catalogue/".toHttpUrl().newBuilder()
             .addQueryParameter("type[0]", "Scans")
             .addQueryParameter("search", query)
             .addQueryParameter("page", page.toString())
@@ -122,11 +123,7 @@ class AnimeSama : HttpSource() {
 
         if (numberOfScans == 0) return null
 
-        return SManga.create().apply {
-            description = document.select("#sousBlocMiddle > div h2:contains(Synopsis)+p").text()
-            genre = document.select("#sousBlocMiddle > div h2:contains(Genres)+a").text()
-            title = document.select("#titreOeuvre").text()
-            thumbnail_url = document.selectFirst("#coverOeuvre")?.absUrl("src")
+        return document.toSManga().apply {
             setUrlWithoutDomain(document.baseUri())
         }
     }
@@ -138,7 +135,7 @@ class AnimeSama : HttpSource() {
     private suspend fun fetchFilters() {
         if (fetchFilterAttempts < 3 && genreList.isEmpty()) {
             try {
-                val response = client.newCall(GET("$baseUrl/catalogue", headers)).await().asJsoup()
+                val response = client.newCall(GET("$baseUrl/catalogue/", headers)).await().asJsoup()
                 genreList = response.select("#list_genres #genreList label").mapNotNull { labelElement ->
                     val input = labelElement.selectFirst("input[name=genre[]]") ?: return@mapNotNull null
                     val labelText = labelElement.selectFirst("span")?.text() ?: return@mapNotNull null
@@ -167,12 +164,22 @@ class AnimeSama : HttpSource() {
     }
 
     // ========================= Details =========================
-    override fun mangaDetailsParse(response: Response): SManga = SManga.create().apply {
-        val document = response.asJsoup()
-        description = document.select("#sousBlocMiddle > div h2:contains(Synopsis)+p").text()
-        genre = document.select("#sousBlocMiddle > div h2:contains(Genres)+a").text()
-        title = document.select("#titreOeuvre").text()
-        thumbnail_url = document.selectFirst("#coverOeuvre")?.absUrl("src")
+    override fun mangaDetailsParse(response: Response): SManga = response.asJsoup().toSManga()
+
+    private fun Document.toSManga(): SManga = SManga.create().apply {
+        title = select("#titreOeuvre").text()
+        description = selectFirst("p#synopsisText")?.text()
+        genre = select(".genre-pill").joinToString { it.text() }
+        thumbnail_url = selectFirst(".oe-affiche img")?.absUrl("src")
+
+        // The page can hold one list for the anime and one for the manga; only the latter has an author.
+        val info = selectFirst("dl.oe-infos:has(dt:contains(Auteur))")
+        author = info?.selectFirst("dt:contains(Auteur) + dd")?.text()
+        status = when (info?.selectFirst("dt:contains(Statut) + dd")?.text()?.lowercase()) {
+            "en cours" -> SManga.ONGOING
+            "terminé" -> SManga.COMPLETED
+            else -> SManga.UNKNOWN
+        }
     }
 
     override fun getMangaUrl(manga: SManga): String = "$baseUrl${manga.url}"
@@ -200,11 +207,12 @@ class AnimeSama : HttpSource() {
                             .build(),
                         headers,
                     )
-                    try {
-                        val res = client.newCall(fetchExistentSubMangas).execute()
-                        parsedChapterList.addAll(parseChapterFromResponse(res, scanlatorGroup))
-                    } catch (e: IOException) {
-                        // Ignore
+                    val res = client.newCall(fetchExistentSubMangas).execute()
+                    // A group that does not exist is skipped, any other failure must not shorten the list.
+                    if (res.code == 404) {
+                        res.close()
+                    } else {
+                        parsedChapterList.addAll(parseChapterFromResponse(res.ensureSuccess(), scanlatorGroup))
                     }
                 }
             }
@@ -223,8 +231,8 @@ class AnimeSama : HttpSource() {
             .addQueryParameter("oeuvre", title)
             .build()
 
-        val apiNbChapImgResponse = client.newCall(GET(chapterUrl, headers)).execute()
-        val apiNbChapImgJson = Json.decodeFromString<Map<String, Int>>(apiNbChapImgResponse.body.string())
+        val apiNbChapImgResponse = client.newCall(GET(chapterUrl, headers)).execute().ensureSuccess()
+        val apiNbChapImgJson = parseImageCounts(apiNbChapImgResponse)
 
         val parsedChapterList = mutableListOf<SChapter>()
         var chapterDelay = 0
@@ -277,24 +285,36 @@ class AnimeSama : HttpSource() {
         return parsedChapterList
     }
 
+    // Titles without scans are answered with {"error": "..."} instead of a list of image counts.
+    private fun parseImageCounts(response: Response): Map<String, Int> = try {
+        Json.decodeFromString<Map<String, Int>>(response.body.string())
+    } catch (e: SerializationException) {
+        emptyMap()
+    }
+
+    private fun Response.ensureSuccess(): Response {
+        if (!isSuccessful) {
+            close()
+            throw IOException("HTTP error $code")
+        }
+        return this
+    }
+
     override fun getChapterUrl(chapter: SChapter): String = "$baseUrl${chapter.url}"
 
     // ========================= Pages =========================
+    // Chapter addresses are stored decoded: a plus sign is part of the title, not a space.
+    override fun pageListRequest(chapter: SChapter): Request = GET(baseUrl + chapter.url.replace("+", "%2B"), headers)
+
     override fun pageListParse(response: Response): List<Page> {
-        val document = response.asJsoup()
-        val url = document.baseUri().toHttpUrl()
+        val url = response.request.url
 
         val title = url.queryParameter("oeuvre")
         val chapter = url.queryParameter("id")
 
-        val chapterUrl = "$baseUrl/s2/scans/get_nb_chap_et_img.php".toHttpUrl()
-            .newBuilder()
-            .addQueryParameter("oeuvre", title)
-            .build()
-
-        val apiNbChapImgResponse = client.newCall(GET(chapterUrl, headers)).execute()
-        val apiNbChapImgJson = Json.decodeFromString<Map<String, Int>>(apiNbChapImgResponse.body.string())
-        val imageCount = apiNbChapImgJson[chapter] ?: 0
+        // The chapter address is the image count endpoint itself.
+        val imageCount = parseImageCounts(response)[chapter]
+            ?: throw Exception("Ce chapitre n'est plus disponible sur le site")
 
         return (1..imageCount).map { index ->
             Page(index, imageUrl = "$baseUrl/s2/scans/$title/$chapter/$index.jpg")

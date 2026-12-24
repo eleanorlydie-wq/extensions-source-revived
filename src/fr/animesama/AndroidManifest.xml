@@ -15,6 +15,7 @@
 				<data android:scheme="https" />
 				<data android:host="anime-sama.pw" />
 				<data android:host="anime-sama.to" />
+				<data android:host="anime-sama.tv" />
 				<data android:pathPrefix="/catalogue/" />
 			</intent-filter>
 		</activity>
