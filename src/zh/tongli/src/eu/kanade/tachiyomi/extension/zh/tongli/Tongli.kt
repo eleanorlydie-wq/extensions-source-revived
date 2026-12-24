@@ -7,6 +7,7 @@ import androidx.preference.ListPreference
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
+import eu.kanade.tachiyomi.network.asObservable
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.MangasPage
@@ -24,6 +25,7 @@ import okhttp3.MultipartBody
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import rx.Observable
 
 class Tongli :
     HttpSource(),
@@ -113,8 +115,19 @@ class Tongli :
         return GET("$apiUrl/Comic/sas/${chapter.url}", newHeaders)
     }
 
-    override fun pageListParse(response: Response): List<Page> = response.parseAs<PageListResponseDto>().pages.mapIndexed { index, it ->
-        Page(index, imageUrl = it.imageURL)
+    // A refused chapter (region lock, not purchased) is answered with an error status and the reason in the body.
+    override fun fetchPageList(chapter: SChapter): Observable<List<Page>> = client.newCall(pageListRequest(chapter))
+        .asObservable()
+        .map(::pageListParse)
+
+    override fun pageListParse(response: Response): List<Page> {
+        if (!response.isSuccessful) {
+            val reason = runCatching { response.parseAs<ErrorDto>().error }.getOrNull()
+            throw Exception(reason ?: "HTTP error ${response.code}")
+        }
+        return response.parseAs<PageListResponseDto>().pages.mapIndexed { index, it ->
+            Page(index, imageUrl = it.imageURL)
+        }
     }
 
     override fun imageUrlParse(response: Response): String = throw UnsupportedOperationException()

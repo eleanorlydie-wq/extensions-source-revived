@@ -15,7 +15,7 @@ class RankingSetDto(@SerialName("Week") val week: List<MangaDto>)
 @Serializable
 class MangaDto(
     @JsonNames("BookTitle", "Title") private val bookTitle: String,
-    @JsonNames("BookCoverURL", "CoverURL") private val bookCoverURL: String,
+    @JsonNames("BookCoverURL", "CoverURL") private val bookCoverURL: String?,
     @SerialName("BookGroupID") private val bookGroupID: String,
     @SerialName("IsSerial") private val isSerial: Boolean,
 ) {
@@ -52,9 +52,9 @@ class ChapterDto(
 @Serializable
 class DetailsDto(
     @SerialName("Title") private val title: String,
-    @SerialName("CoverURL") private val coverURL: String,
+    @SerialName("CoverURL") private val coverURL: String?,
     @SerialName("Authors") private val authors: List<AuthorDto>,
-    @SerialName("Introduction") private val introduction: String,
+    @SerialName("Introduction") private val introduction: String?,
 ) {
     fun toSManga() = SManga.create().apply {
         title = this@DetailsDto.title
@@ -71,6 +71,9 @@ class AuthorDto(@SerialName("Name") val name: String, @SerialName("Title") val t
 
 @Serializable
 class PageListResponseDto(@SerialName("Pages") val pages: List<ImageDto>)
+
+@Serializable
+class ErrorDto(@SerialName("Error") val error: String)
 
 @Serializable
 class ImageDto(@SerialName("ImageURL") val imageURL: String)
