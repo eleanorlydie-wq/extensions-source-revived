@@ -1,14 +1,13 @@
 package eu.kanade.tachiyomi.extension.en.suryascans
 
-import eu.kanade.tachiyomi.multisrc.keyoapp.Keyoapp
-import eu.kanade.tachiyomi.source.model.FilterList
+import eu.kanade.tachiyomi.multisrc.keyoapp.KeyoappV2
 import keiyoushi.network.rateLimit
 import kotlin.time.Duration.Companion.seconds
 
 class GenzToons :
-    Keyoapp(
+    KeyoappV2(
         "Genz Toons",
-        "https://genztoons.org",
+        "https://genztoons.net",
         "en",
     ) {
 
@@ -18,6 +17,4 @@ class GenzToons :
         .readTimeout(90.seconds)
         .rateLimit(3)
         .build()
-
-    override fun fetchPopularManga(page: Int) = fetchSearchManga(page, "", FilterList())
 }
