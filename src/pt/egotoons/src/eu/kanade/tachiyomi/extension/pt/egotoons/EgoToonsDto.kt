@@ -2,88 +2,109 @@ package eu.kanade.tachiyomi.extension.pt.egotoons
 
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
+import keiyoushi.utils.tryParse
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.Jsoup
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 
 @Serializable
-data class EgoToonsMangaDto(
-    val id: Int,
-    val title: String,
-    val status: String? = null,
-    val synopsis: String? = null,
-    val cover: String,
-    val tags: List<TagDto> = emptyList(),
-    val genres: List<TagDto> = emptyList(),
-    val author: AuthorDto? = null,
-    val works: Int = 0,
+class EgoToonsMangaListDto(
+    @SerialName("obras") val mangas: List<EgoToonsMangaDto>,
+    val pagination: EgoToonsPaginationDto,
+)
+
+@Serializable
+class EgoToonsMangaDetailsDto(
+    @SerialName("obra") val manga: EgoToonsMangaDto,
+)
+
+@Serializable
+class EgoToonsPaginationDto(
+    val hasNextPage: Boolean,
+    @SerialName("totalPaginas") val totalPages: Int,
+)
+
+@Serializable
+class EgoToonsMangaDto(
+    private val id: Int,
+    @SerialName("nome") private val title: String,
+    @SerialName("imagem") private val cover: String? = null,
+    @SerialName("descricao") private val synopsis: String? = null,
+    @SerialName("formato_nome") private val format: String? = null,
+    @SerialName("status_nome") private val status: String? = null,
+    private val tags: List<TagDto> = emptyList(),
 ) {
     @Serializable
-    data class AuthorDto(
-        val firstName: String? = null,
-        val lastName: String? = null,
-    ) {
-        val name: String
-            get() = listOfNotNull(firstName, lastName).joinToString(" ")
-    }
-
-    @Serializable
-    data class TagDto(
-        val id: Int = 0,
-        val name: String,
+    class TagDto(
+        @SerialName("nome") val name: String,
     )
 
-    fun toSManga(): SManga = SManga.create().apply {
+    fun toSManga(baseUrl: String): SManga = SManga.create().apply {
         title = this@EgoToonsMangaDto.title
-        thumbnail_url = cover
+        thumbnail_url = cover?.let { baseUrl.toHttpUrl().resolve(it)?.toString() }
         url = "obra/$id"
-        author = this@EgoToonsMangaDto.author?.name
         description = synopsis?.let { Jsoup.parseBodyFragment(it).text() }
-        genre = (tags + genres).joinToString { it.name }
-        status = when (this@EgoToonsMangaDto.status) {
-            "IN_PROGRESS" -> SManga.ONGOING
-            "HIATUS" -> SManga.ON_HIATUS
-            "COMPLETED" -> SManga.COMPLETED
-            "CANCELLED" -> SManga.CANCELLED
+        genre = (listOfNotNull(format?.takeIf { it.isNotBlank() }) + tags.map { it.name })
+            .distinct()
+            .joinToString()
+        status = when (this@EgoToonsMangaDto.status?.lowercase()) {
+            "ativo", "em andamento" -> SManga.ONGOING
+            "hiato" -> SManga.ON_HIATUS
+            "finalizado", "completo" -> SManga.COMPLETED
             else -> SManga.UNKNOWN
         }
     }
 }
 
 @Serializable
-data class EgoToonsPaginatedDto<T>(
-    val items: List<T>,
+class EgoToonsChapterListDto(
+    @SerialName("capitulos") val chapters: List<EgoToonsChapterDto>,
     val pagination: EgoToonsPaginationDto,
 )
 
 @Serializable
-data class EgoToonsPaginationDto(
-    val offset: Int,
-    val limit: Int,
-    val total: Int,
-    val pages: Int,
-    val currentPage: Int,
-) {
-    val hasNextPage: Boolean
-        get() = currentPage < pages
-}
+class EgoToonsChapterDetailsDto(
+    @SerialName("capitulo") val chapter: EgoToonsChapterDto,
+)
 
 @Serializable
-data class EgoToonsChapterDto(
+class EgoToonsChapterDto(
     val id: Int,
-    val chapter: Float,
-    val title: String? = null,
-    val status: String,
+    @SerialName("numero_key") private val number: String,
+    @SerialName("titulo") private val title: String? = null,
+    @SerialName("criado_em") private val createdAt: String? = null,
 ) {
-    fun toSChapter(mangaId: Int): SChapter = SChapter.create().apply {
-        val formattedNum = chapter.toString().removeSuffix(".0")
-        val chapterName = "Capítulo $formattedNum"
+    fun toSChapter(mangaId: String): SChapter = SChapter.create().apply {
+        val chapterName = "Capítulo $number"
 
         name = when {
             title.isNullOrBlank() -> chapterName
-            title.contains(formattedNum) -> title
+            title.contains(number) -> title
             else -> "$chapterName - $title"
         }
-        chapter_number = chapter
-        url = "obra/$mangaId/capitulo/$formattedNum"
+        chapter_number = number.toFloatOrNull() ?: -1f
+        date_upload = dateFormat.tryParse(createdAt)
+        url = "obra/$mangaId/capitulo/$number"
     }
+}
+
+@Serializable
+class EgoToonsManifestDto(
+    val pages: List<PageDto>,
+    val nextOffset: Int? = null,
+) {
+    @Serializable
+    class PageDto(
+        val index: Int,
+        val url: String,
+    )
+}
+
+// The fraction and offset (always +00:00) after the seconds are ignored
+private val dateFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.ROOT).apply {
+    timeZone = TimeZone.getTimeZone("UTC")
 }

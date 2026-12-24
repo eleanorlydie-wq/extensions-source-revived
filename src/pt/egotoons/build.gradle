@@ -2,7 +2,7 @@ ext {
     extName = 'Ego Toons'
     extClass = '.EgoToons'
     baseUrl = 'https://egotoons.com'
-    extVersionCode = 9
+    extVersionCode = 10
     isNsfw = true
 }
 
