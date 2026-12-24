@@ -1,9 +1,7 @@
 ext {
     extName = 'MG Komik'
     extClass = '.MGKomik'
-    themePkg = 'madara'
-    baseUrl = 'https://id.mgkomik.cc'
-    overrideVersionCode = 22
+    extVersionCode = 75
     isNsfw = false
 }
 
