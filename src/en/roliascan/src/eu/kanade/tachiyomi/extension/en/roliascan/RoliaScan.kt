@@ -1,6 +1,5 @@
 package eu.kanade.tachiyomi.extension.en.roliascan
 
-import eu.kanade.tachiyomi.multisrc.mangataro.BrowseManga
 import eu.kanade.tachiyomi.multisrc.mangataro.MangaTaro
 import eu.kanade.tachiyomi.multisrc.mangataro.SearchWithFilters
 import eu.kanade.tachiyomi.multisrc.mangataro.SortFilter
@@ -11,28 +10,8 @@ import eu.kanade.tachiyomi.multisrc.mangataro.TypeFilter
 import eu.kanade.tachiyomi.multisrc.mangataro.YearFilter
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.SManga
-import keiyoushi.utils.parseAs
-import rx.Observable
 
 class RoliaScan : MangaTaro("Rolia Scan", "https://roliascan.com", "en") {
-
-    // ========================== Search =========================
-    override fun fetchSearchManga(page: Int, query: String, filters: FilterList): Observable<MangasPage> {
-        if (query.startsWith("https://")) {
-            return super.fetchSearchManga(page, query, filters)
-        }
-        return fetchMultiplePages(page) { searchMangaRequest(it, query, filters) }
-    }
-
-    // ========================== Latest =========================
-    // RoliaScan's API returns chapter-level entries with
-    // blank URLs mixed in with actual manga entries.
-    // Aggregate results from multiple API pages so
-    // the user always gets a full page of results.
-    override fun fetchLatestUpdates(page: Int): Observable<MangasPage> = fetchMultiplePages(page) { searchMangaRequest(it, "", SortFilter.latest) }
-
     // ========================= Filters =========================
     override fun getFilterList() = FilterList(
         SearchWithFilters(),
@@ -46,46 +25,6 @@ class RoliaScan : MangaTaro("Rolia Scan", "https://roliascan.com", "en") {
         TagFilter(roliaTags),
         TagFilterMatch(),
     )
-
-    // ========================= Helpers =========================
-    private fun fetchMultiplePages(
-        page: Int,
-        requestFactory: (apiPage: Int) -> okhttp3.Request,
-    ): Observable<MangasPage> {
-        val startApiPage = (page - 1) * API_PAGES_PER_PAGE + 1
-        val endApiPage = startApiPage + API_PAGES_PER_PAGE - 1
-
-        return Observable.fromCallable {
-            val allMangas = mutableListOf<SManga>()
-            val seenIds = mutableSetOf<String>()
-            var lastRawSize = 0
-
-            for (apiPage in startApiPage..endApiPage) {
-                val request = requestFactory(apiPage)
-                val response = client.newCall(request).execute()
-                val data = response.parseAs<List<BrowseManga>>()
-                lastRawSize = data.size
-
-                data.filter { it.type != "Novel" && it.url.isNotBlank() }
-                    .forEach {
-                        if (seenIds.add(it.id)) {
-                            allMangas.add(browseMangaToSManga(it))
-                        }
-                    }
-
-                if (data.size < 24) break
-            }
-
-            MangasPage(
-                mangas = allMangas,
-                hasNextPage = lastRawSize == 24,
-            )
-        }
-    }
-
-    companion object {
-        private const val API_PAGES_PER_PAGE = 5
-    }
 }
 
 private val roliaTags = listOf(
