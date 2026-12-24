@@ -2,8 +2,8 @@ ext {
     extName = 'Fleur Blanche'
     extClass = '.FleurBlanche'
     themePkg = 'madara'
-    baseUrl = 'https://fbsquadx.com'
-    overrideVersionCode = 5
+    baseUrl = 'https://squadxfbs.com'
+    overrideVersionCode = 6
     isNsfw = true
 }
 
