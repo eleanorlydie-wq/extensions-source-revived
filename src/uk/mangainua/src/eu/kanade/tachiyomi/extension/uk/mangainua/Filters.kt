@@ -30,20 +30,23 @@ abstract class TriStateGroup(
 class SortFilter(defaultOrder: String? = null) : SelectFilter("Сортувати", sort, defaultOrder) {
     companion object {
         private val sort = listOf(
-            "За переглядами" to "news_read;desc",
-            "За рейтингом" to "d.mrating;desc",
-            "Спочатку нові" to "date;desc",
-            "За коментарями" to "comm_num;desc",
-            "За назвою" to "nameukr;asc",
-            "Від новинок до старих" to "d.yer;desc",
-            "Від старих до новинок" to "d.yer;asc",
+            "Популярні за місяць" to "pop",
+            "Популярні за тиждень" to "week",
+            "Нещодавно оновлені" to "new",
+            "За оцінкою" to "rate",
+            "Найбільше розділів" to "ch",
+            "За назвою (А–Я)" to "name",
+            "Рік: новіші" to "year",
+            "Рік: старіші" to "old",
+            "Найбільше коментарів" to "comm",
+            "Найбільше переглядів" to "views",
         )
     }
 }
 
 class CategoriesFilter :
     SelectFilter(
-        name = "Категорії", // b.type
+        name = "Категорії", // type
         options = listOf(
             "Всі категорї" to "",
             "МАНҐА" to "manga",
@@ -52,12 +55,14 @@ class CategoriesFilter :
             "ВАНШОТ" to "one-shot",
             "ДОДЖІНШІ" to "dojinshi",
             "МАЛЬОПИС" to "malopys",
+            "ВЕБМАНХВА" to "web-manhwa",
+            "ВЕБМАНЬХВА" to "web-manhua",
         ),
     )
 
 class YearsFilter :
     SelectFilter(
-        name = "Роки", // c.yer
+        name = "Роки", // y1, y2
         options = listOf(
             "Всі роки" to "",
             "2026" to "2026,2026",
@@ -79,7 +84,7 @@ class YearsFilter :
 
 class SizeFilter :
     SelectFilter(
-        name = "Кількість розділів", // c.lastchappr
+        name = "Кількість розділів", // c1, c2
         options = listOf(
             "Будь-яка кількість" to "",
             "Від 1 до 20 розділів" to "1,20",
@@ -130,6 +135,7 @@ class TagFilter(blockedTags: Set<String>) : TriStateGroup("Жанри", options)
             "Музика" to "48",
             "Надприродне" to "31",
             "Наукова фантастика" to "25",
+            "Омегаверс" to "64",
             "Пародія" to "47",
             "Пригоди" to "28",
             "Психологія" to "29",
@@ -158,7 +164,7 @@ class TagFilter(blockedTags: Set<String>) : TriStateGroup("Жанри", options)
 
 class AgeFilter :
     SelectFilter(
-        name = "Вік", // b.vik
+        name = "Вік", // age
         options = listOf(
             "Будь-який вік" to "",
             "Від 12 років" to "12",
@@ -169,7 +175,7 @@ class AgeFilter :
 
 class StatusFilter :
     SelectFilter(
-        name = "Статус перекладу", // b.tra
+        name = "Статус перекладу", // st
         options = listOf(
             "Будь-який статус" to "",
             "Триває" to "Триває",
