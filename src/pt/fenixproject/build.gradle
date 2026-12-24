@@ -1,9 +1,7 @@
 ext {
     extName = 'Fenix Project'
     extClass = '.FenixProject'
-    themePkg = 'madara'
-    baseUrl = 'https://fenixproject.website'
-    overrideVersionCode = 5
+    extVersionCode = 58
     isNsfw = true
 }
 
