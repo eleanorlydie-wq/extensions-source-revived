@@ -3,7 +3,7 @@ ext {
     extClass = '.Usagi'
     themePkg = 'grouple'
     baseUrl = 'https://web.usagi.one'
-    overrideVersionCode = 1
+    overrideVersionCode = 2
     isNsfw = true
 }
 
