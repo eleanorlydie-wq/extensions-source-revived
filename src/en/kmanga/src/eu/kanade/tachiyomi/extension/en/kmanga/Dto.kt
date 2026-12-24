@@ -5,6 +5,7 @@ import eu.kanade.tachiyomi.source.model.SManga
 import keiyoushi.utils.tryParse
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonPrimitive
 import java.text.SimpleDateFormat
 
 private val chapterNameRegex = Regex("""(?i)(?:chapter|ch|episode|ep|第).?\s*(\d+(?:\.\d+)?)(?:\s*[(（](\d+)[)）])?""")
@@ -36,7 +37,13 @@ class TitleDetail(
     @SerialName("thumbnail_image_url") private val thumbnailImageUrl: String? = null,
     @SerialName("banner_image_url") private val bannerImageUrl: String? = null,
     @SerialName("thumbnail_rect_image_url") private val thumbnailRectImageUrl: String? = null,
+    @SerialName("episode_free_updated") private val episodeFreeUpdated: String? = null,
+    @SerialName("episode_paid_updated") private val episodePaidUpdated: String? = null,
 ) {
+    // "yyyy-MM-dd HH:mm:ss", so the text order is the date order
+    val lastUpdated: String
+        get() = maxOf(episodeFreeUpdated.orEmpty(), episodePaidUpdated.orEmpty())
+
     fun toSManga(): SManga = SManga.create().apply {
         url = "/title/$titleId"
         title = titleName
@@ -131,7 +138,7 @@ class Episode(
 @Serializable
 class ViewerApiResponse(
     @SerialName("page_list") val pageList: List<String>,
-    @SerialName("scramble_seed") val scrambleSeed: Long,
+    @SerialName("scramble_seed") val scrambleSeed: JsonPrimitive,
 )
 
 @Serializable

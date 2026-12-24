@@ -16,6 +16,7 @@ import eu.kanade.tachiyomi.source.online.HttpSource
 import keiyoushi.utils.firstInstance
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
+import kotlinx.serialization.json.longOrNull
 import okhttp3.FormBody
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -26,11 +27,7 @@ import rx.Observable
 import java.io.IOException
 import java.net.URLDecoder
 import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Date
-import java.util.GregorianCalendar
 import java.util.Locale
-import java.util.TimeZone
 
 class KManga :
     HttpSource(),
@@ -44,12 +41,13 @@ class KManga :
     private val apiUrl = "https://api.$domain"
     private val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT)
     private val pageLimit = 25
-    private val jst = TimeZone.getTimeZone("Asia/Tokyo")
     private val preferences: SharedPreferences by getPreferencesLazy()
 
     override fun headersBuilder() = super.headersBuilder()
         .add("Referer", "$baseUrl/")
         .add("x-kmanga-platform", "3")
+        .add("x-kmanga-client-id", "0")
+        .add("x-kmanga-is-crawler", "false")
 
     override val client = network.client.newBuilder()
         .addInterceptor(ImageInterceptor())
@@ -92,53 +90,18 @@ class KManga :
         val detailsRequest = hashedGet(detailsUrl)
         val detailsResponse = client.newCall(detailsRequest).execute()
         val result = detailsResponse.parseAs<TitleListResponse>()
-        val mangas = result.titleList.map { it.toSManga() }.reversed()
+        val mangas = result.titleList.map { it.toSManga() }
         return MangasPage(mangas, hasNextPage)
     }
 
     // Latest
-    override fun fetchLatestUpdates(page: Int): Observable<MangasPage> {
-        if (page > 1) return Observable.just(MangasPage(emptyList(), false))
-        return Observable.fromCallable {
-            val mangas = ArrayList<SManga>()
-            var dayOffset = 0
+    override fun latestUpdatesRequest(page: Int): Request = hashedGet("$apiUrl/title/weekly".toHttpUrl())
 
-            while (true) {
-                val calendar = GregorianCalendar(jst).apply {
-                    time = Date()
-                    add(Calendar.DAY_OF_MONTH, -dayOffset)
-
-                    // Manga seems to usually update at 10 AM JST, so if we're before that time we should go
-                    // back a day since we don't expect there to have been any updates today yet.
-                    if (get(Calendar.HOUR_OF_DAY) < 10) {
-                        add(Calendar.DAY_OF_MONTH, -1)
-                    }
-                }
-
-                val dateString = buildString {
-                    append(calendar.get(Calendar.YEAR))
-                    append('-')
-                    append((calendar.get(Calendar.MONTH) + 1).toString().padStart(2, '0'))
-                    append('-')
-                    append(calendar.get(Calendar.DAY_OF_MONTH).toString().padStart(2, '0'))
-                }
-
-                val url = "$apiUrl/web/top/updated/title".toHttpUrl().newBuilder()
-                    .addQueryParameter("base_date", dateString)
-                    .build()
-
-                val request = hashedGet(url)
-                val response = client.newCall(request).execute()
-                val result = response.parseAs<TitleListResponse>().titleList
-
-                if (result.isEmpty()) break
-
-                mangas.addAll(result.map { it.toSManga() }.reversed())
-                dayOffset++
-            }
-
-            MangasPage(mangas, false)
-        }
+    override fun latestUpdatesParse(response: Response): MangasPage {
+        val mangas = response.parseAs<TitleListResponse>().titleList
+            .sortedByDescending { it.lastUpdated }
+            .map { it.toSManga() }
+        return MangasPage(mangas, false)
     }
 
     // Search
@@ -153,7 +116,7 @@ class KManga :
         }
         if (query.startsWith(PREFIX_SEARCH)) {
             val titleId = query.removePrefix(PREFIX_SEARCH)
-            fetchMangaDetails(
+            return fetchMangaDetails(
                 SManga.create().apply { url = "/title/$titleId" },
             ).map {
                 MangasPage(listOf(it.apply { url = "/title/$titleId" }), false)
@@ -201,7 +164,7 @@ class KManga :
             title = result.titleName
             author = result.authorText
             description = buildString {
-                append(result.introductionText)
+                append(result.introductionText.orEmpty())
                 if (!result.nextUpdatedText.isNullOrBlank()) {
                     append("\n\n${result.nextUpdatedText}")
                 }
@@ -275,7 +238,9 @@ class KManga :
 
     override fun pageListParse(response: Response): List<Page> {
         val results = response.parseAs<ViewerApiResponse>()
-        val seed = results.scrambleSeed
+        // The site also uses a newer, non numeric page protection that is not supported here
+        val seed = results.scrambleSeed.longOrNull
+            ?: throw IOException("This chapter can only be read on the website. Open it in WebView.")
         return results.pageList.mapIndexed { index, page ->
             Page(index, imageUrl = "$page#scramble_seed=$seed")
         }
@@ -377,7 +342,5 @@ class KManga :
     }
 
     // Unsupported
-    override fun latestUpdatesRequest(page: Int): Request = throw UnsupportedOperationException()
-    override fun latestUpdatesParse(response: Response): MangasPage = throw UnsupportedOperationException()
     override fun imageUrlParse(response: Response): String = throw UnsupportedOperationException()
 }
