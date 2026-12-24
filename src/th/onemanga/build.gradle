@@ -2,7 +2,7 @@ ext {
     extName = 'OneManga'
     extClass = '.OneManga'
     baseUrl = 'https://mangablackcat.com'
-    extVersionCode = 35
+    extVersionCode = 36
     isNsfw = true
 }
 

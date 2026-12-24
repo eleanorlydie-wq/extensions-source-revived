@@ -128,7 +128,9 @@ class OneManga : HttpSource() {
                 ?: document.selectFirst("meta[property=og:image]")?.attr("content")
             author = ld?.author?.name?.takeUnless { it.isBlank() || it == "Unknown" }
             genre = ld?.genre?.takeIf { it.isNotEmpty() }?.joinToString(", ")
-            description = ld?.description?.takeUnless { it.isBlank() }
+            // The JSON-LD description is cut short
+            description = document.selectFirst("article [x-data*=expanded] > [class*=leading-relaxed]")?.text()
+                ?: ld?.description?.takeUnless { it.isBlank() }
             status = when (document.selectFirst("dt:contains(สถานะ)")?.nextElementSibling()?.text()?.trim()) {
                 "กำลังอัพเดท" -> SManga.ONGOING
                 "จบแล้ว" -> SManga.COMPLETED
@@ -169,7 +171,12 @@ class OneManga : HttpSource() {
             val url = "$baseUrl${manga.url}".toHttpUrl().newBuilder()
                 .setQueryParameter("page", page.toString())
                 .build()
-            val document = client.newCall(GET(url, headers)).execute().asJsoup()
+            val response = client.newCall(GET(url, headers)).execute()
+            if (!response.isSuccessful) {
+                response.close()
+                throw Exception("HTTP error ${response.code}")
+            }
+            val document = response.asJsoup()
 
             val pageChapters = chaptersFromDocument(document)
             if (pageChapters.isEmpty()) break
@@ -183,7 +190,8 @@ class OneManga : HttpSource() {
             page++
         }
 
-        chapters
+        // The site lists the oldest chapter first
+        chapters.asReversed()
     }
 
     override fun chapterListParse(response: Response): List<SChapter> = chaptersFromDocument(response.asJsoup())
@@ -220,87 +228,15 @@ class OneManga : HttpSource() {
 
     // ------------------------------------------------------------------
     // Page list (reader)
-    // Confirmed live: /manga/{slug}/{chapter} renders, per page,
-    // x-data="scrambledPage({ boot: JSON.parse('{"mode":"plain",
-    //   "image":"https:\/\/cdn.mangablackcat.com\/images\/uploads\/manga\/
-    //   sakamoto-days\/chapter-1\/001.jpg"}'), apiUrl: '…/api/scrambled-page/…' })".
-    // Every page sampled (ch.1 and ch.266 of Sakamoto Days) used mode "plain", so the
-    // literal "image" field is a directly-fetchable URL (verified: HTTP 200 image/jpeg
-    // from cdn.mangablackcat.com). No canvas-descrambling logic is implemented since no
-    // "scrambled" sample was observed to reverse-engineer.
+    // Confirmed live: /manga/{slug}/{chapter} renders every page as a plain
+    // <figure data-page="1"><img src="https://cdn.mangablackcat.com/…/001.jpg"></figure>
+    // inside <section class="… reader-protected">.
     // ------------------------------------------------------------------
 
-    override fun pageListParse(response: Response): List<Page> {
-        val document = response.asJsoup()
-        val bootRegex = Regex("""scrambledPage\(\{\s*boot:\s*JSON\.parse\('(.*?)'\)""")
-
-        return document.select("div[x-data*=scrambledPage]")
-            .mapIndexedNotNull { index, div ->
-                val xData = div.attr("x-data")
-                val rawBoot = bootRegex.find(xData)?.groupValues?.get(1) ?: return@mapIndexedNotNull null
-                val decoded = jsStringUnescape(rawBoot)
-                val boot = runCatching { json.decodeFromString<ReaderPageBoot>(decoded) }.getOrNull()
-                val imageUrl = boot?.image ?: return@mapIndexedNotNull null
-                Page(index, "", imageUrl)
-            }
-    }
-
-    /**
-     * The boot payload is JSON, JS-string-escaped once for embedding inside the
-     * `x-data="…JSON.parse('…')…"` HTML attribute (e.g. `"` for `"`, and each
-     * literal backslash doubled so the inner `\/` JSON escape survives). This undoes
-     * that single JS-string-literal escaping layer; the resulting text is then valid
-     * JSON and can be decoded normally (kotlinx.serialization unescapes `\/` to `/`).
-     */
-    private fun jsStringUnescape(input: String): String {
-        val sb = StringBuilder(input.length)
-        var i = 0
-        while (i < input.length) {
-            val c = input[i]
-            if (c == '\\' && i + 1 < input.length) {
-                val next = input[i + 1]
-                when (next) {
-                    'u' -> if (i + 5 < input.length) {
-                        val code = input.substring(i + 2, i + 6).toIntOrNull(16)
-                        if (code != null) {
-                            sb.append(code.toChar())
-                            i += 6
-                            continue
-                        }
-                    }
-                    'n' -> {
-                        sb.append('\n')
-                        i += 2
-                        continue
-                    }
-                    't' -> {
-                        sb.append('\t')
-                        i += 2
-                        continue
-                    }
-                    'r' -> {
-                        sb.append('\r')
-                        i += 2
-                        continue
-                    }
-                    else -> {
-                        sb.append(next)
-                        i += 2
-                        continue
-                    }
-                }
-            }
-            sb.append(c)
-            i++
-        }
-        return sb.toString()
-    }
-
-    @Serializable
-    private data class ReaderPageBoot(
-        val mode: String? = null,
-        val image: String? = null,
-    )
+    override fun pageListParse(response: Response): List<Page> = response.asJsoup()
+        .select(".reader-protected img[src]")
+        .mapIndexed { index, img -> Page(index, imageUrl = img.absUrl("src")) }
+        .ifEmpty { throw Exception("ไม่พบรูปภาพของตอนนี้") }
 
     override fun imageUrlParse(response: Response): String = throw UnsupportedOperationException()
 
