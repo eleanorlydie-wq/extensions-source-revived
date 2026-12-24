@@ -1,9 +1,7 @@
 ext {
     extName = 'ManhuaTop'
     extClass = '.ManhuaTop'
-    themePkg = 'madara'
-    baseUrl = 'https://manhuatop.org'
-    overrideVersionCode = 1
+    extVersionCode = 54
     isNsfw = true
 }
 
