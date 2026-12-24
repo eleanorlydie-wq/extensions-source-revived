@@ -13,7 +13,7 @@ import javax.crypto.spec.SecretKeySpec
 
 object ImageInterceptor : Interceptor {
     private inline val AES: Cipher
-        get() = Cipher.getInstance("AES/CBC/PKCS7Padding")
+        get() = Cipher.getInstance("AES/CBC/PKCS5Padding")
 
     override fun intercept(chain: Interceptor.Chain): Response {
         val url = chain.request().url

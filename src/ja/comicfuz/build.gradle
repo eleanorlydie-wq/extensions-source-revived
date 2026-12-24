@@ -1,7 +1,7 @@
 ext {
     extName = 'COMIC FUZ'
     extClass = '.ComicFuz'
-    extVersionCode = 3
+    extVersionCode = 4
     isNsfw = true
 }
 

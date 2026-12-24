@@ -159,28 +159,25 @@ class ComicFuz : HttpSource() {
     override fun getChapterUrl(chapter: SChapter): String = "$baseUrl${chapter.url}"
 
     override fun pageListRequest(chapter: SChapter): Request {
-        val payload = MangaViewerRequest(
+        val payload = WebMangaViewerRequest(
             deviceInfo = DeviceInfo(
                 deviceType = DeviceType.BROWSER,
             ),
-            chapterId = chapter.url.substringAfterLast("/").toInt(),
             useTicket = false,
             consumePoint = UserPoint(
                 event = 0,
                 paid = 0,
             ),
-            viewerMode = ViewerMode(
-                imageQuality = ImageQuality.HIGH,
-            ),
+            chapterId = chapter.url.substringAfterLast("/").toInt(),
         ).toRequestBody()
 
-        return POST("$apiUrl/manga_viewer", headers, payload)
+        return POST("$apiUrl/web_manga_viewer_2", headers, payload)
     }
 
     override fun pageListParse(response: Response): List<Page> {
-        val data = response.parseAs<MangaViewerResponse>()
+        val data = response.parseAs<WebMangaViewerResponse>()
 
-        val pages = data.pages
+        val pages = data.viewerData.pages
             .filter { it.image?.isExtraPage == false }
             .mapNotNull { it.image }
 

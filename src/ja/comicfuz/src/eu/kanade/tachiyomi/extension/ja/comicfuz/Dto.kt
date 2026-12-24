@@ -23,13 +23,13 @@ class SearchResponse(
 class Manga(
     @ProtoNumber(1) private val id: Int,
     @ProtoNumber(2) private val title: String,
-    @ProtoNumber(4) private val cover: String,
-    @ProtoNumber(14) private val description: String,
+    @ProtoNumber(4) private val cover: String = "",
+    @ProtoNumber(14) private val description: String = "",
 ) {
     fun toSManga(cdnUrl: String): SManga = SManga.create().apply {
         url = "/manga/$id"
         title = this@Manga.title
-        thumbnail_url = cdnUrl + cover
+        thumbnail_url = cover.ifEmpty { null }?.let { cdnUrl + it }
         description = this@Manga.description
     }
 }
@@ -92,8 +92,13 @@ class Point(
 )
 
 @Serializable
-class MangaViewerResponse(
-    @ProtoNumber(3) val pages: List<ViewerPage>,
+class WebMangaViewerResponse(
+    @ProtoNumber(2) val viewerData: ViewerData,
+)
+
+@Serializable
+class ViewerData(
+    @ProtoNumber(2) val pages: List<ViewerPage> = emptyList(),
 )
 
 @Serializable
