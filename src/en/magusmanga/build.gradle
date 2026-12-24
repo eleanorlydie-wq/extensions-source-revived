@@ -3,7 +3,7 @@ ext {
     extClass = '.MagusManga'
     themePkg = 'iken'
     baseUrl = 'https://magustoon.org'
-    overrideVersionCode = 46
+    overrideVersionCode = 47
     isNsfw = false
 }
 
