@@ -10,7 +10,7 @@ import java.util.TimeZone
 import kotlin.math.min
 
 private val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT).apply {
-    timeZone = TimeZone.getTimeZone("UTC")
+    timeZone = TimeZone.getTimeZone("Asia/Ho_Chi_Minh")
 }
 
 @Serializable

@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.extension.ja.klto9
 
+import android.util.Base64
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
@@ -14,6 +15,7 @@ import keiyoushi.utils.parseAs
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.Response
+import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
 class Klto9 : HttpSource() {
@@ -43,20 +45,16 @@ class Klto9 : HttpSource() {
 
     override fun popularMangaParse(response: Response): MangasPage {
         val document = response.asJsoup()
-        val mangas = document.select("div.thumb-item-flow").mapNotNull { element ->
-            val a = element.selectFirst("div.thumb_attr.series-title a") ?: element.selectFirst("a")
-                ?: return@mapNotNull null
+        val mangas = document.select("article.manga-update-card").map { element ->
+            val a = element.selectFirst("h3.update-title a")!!
 
             SManga.create().apply {
                 setUrlWithoutDomain(a.absUrl("href"))
                 title = a.text()
-
-                val imgContainer = element.selectFirst("div.content.img-in-ratio")
-                thumbnail_url = imgContainer?.attr("data-bg")?.takeIf { it.isNotEmpty() }
-                    ?: imgContainer?.style()
+                thumbnail_url = element.selectFirst("img.update-cover-img")?.coverUrl()
             }
         }
-        val hasNextPage = document.selectFirst("ul.pagination li a:contains(»)") != null
+        val hasNextPage = document.selectFirst("a.pagination-btn[title=Next Page]") != null
         return MangasPage(mangas, hasNextPage)
     }
 
@@ -82,17 +80,17 @@ class Klto9 : HttpSource() {
             .addQueryParameter("page", page.toString())
 
         if (query.isNotEmpty()) {
-            url.addQueryParameter("name", query)
+            url.addQueryParameter("title", query)
         }
 
         var hasSort = false
-        val genreInclude = mutableListOf<String>()
-        val genreExclude = mutableListOf<String>()
 
         val genreFilter = filters.firstInstanceOrNull<GenreFilter>()
-        genreFilter?.state?.forEach { state ->
-            if (state.state == Filter.TriState.STATE_INCLUDE) genreInclude.add(state.name)
-            if (state.state == Filter.TriState.STATE_EXCLUDE) genreExclude.add(state.name)
+        genreFilter?.state?.forEach { genre ->
+            when (genre.state) {
+                Filter.TriState.STATE_INCLUDE -> url.addQueryParameter("include_genres[]", genre.slug)
+                Filter.TriState.STATE_EXCLUDE -> url.addQueryParameter("exclude_genres[]", genre.slug)
+            }
         }
 
         val statusFilter = filters.firstInstanceOrNull<StatusFilter>()
@@ -123,13 +121,6 @@ class Klto9 : HttpSource() {
             url.addQueryParameter("sort_type", "DESC")
         }
 
-        if (genreInclude.isNotEmpty()) {
-            url.addQueryParameter("genre", genreInclude.joinToString(","))
-        }
-        if (genreExclude.isNotEmpty()) {
-            url.addQueryParameter("ungenre", genreExclude.joinToString(","))
-        }
-
         return GET(url.build(), headers)
     }
 
@@ -141,43 +132,28 @@ class Klto9 : HttpSource() {
         val document = response.asJsoup()
 
         return SManga.create().apply {
-            title = document.select("h3[style*=font-weight:bold]").text().ifEmpty {
-                document.select("ol.breadcrumb li[itemprop=itemListElement]:last-child span").text()
-            }
-
-            val infoUl = document.selectFirst("ul.manga-info") ?: return this
-
-            author = authorRegex.find(infoUl.html())?.groupValues?.get(1) ?: ""
-
-            val otherNamesLi = infoUl.selectFirst("li:contains(Other name)")
+            title = document.selectFirst("h1.cinema-title")!!.text()
+            author = document.creators("/manga-author")
+            artist = document.creators("/manga-artist")
             description = buildString {
-                if (otherNamesLi != null) {
-                    val names = otherNamesLi.text().substringAfter(":").trim()
-                    append("Other Names: ").append(names).append("\n\n")
+                val otherNames = document.selectFirst("span.alt-value")?.text().orEmpty()
+                if (otherNames.isNotEmpty() && otherNames != PLACEHOLDER) {
+                    append("Other Names: ").append(otherNames).append("\n\n")
                 }
 
-                val descDiv = document.selectFirst("div.row:has(h3:contains(Description))")
-                    ?: document.selectFirst("div.row:contains(Description)")
-                val descText = descDiv?.select("p")?.text()
-                if (!descText.isNullOrEmpty()) {
-                    append(descText)
+                val synopsis = document.selectFirst("#synopsis-content")?.wholeText()?.trim()
+                if (synopsis != null && synopsis != PLACEHOLDER) {
+                    append(synopsis)
                 }
-            }
-
-            val genres = infoUl.select("li:contains(Genre) small a").map { it.text() }
-            genre = genres.joinToString()
-
-            val statusText = infoUl.select("li:contains(Status) a").text().lowercase()
-            status = when {
-                statusText.contains("ongoing") || statusText.contains("incomplete") -> SManga.ONGOING
-                statusText.contains("complete") -> SManga.COMPLETED
-                statusText.contains("pause") || statusText.contains("hiatus") -> SManga.ON_HIATUS
+            }.trim()
+            genre = document.select("a.cinema-genre-pill").map { it.text() }.filter { it != PLACEHOLDER }.joinToString()
+            status = when (document.selectFirst("span.poster-status-chip")?.text()?.lowercase()) {
+                "ongoing" -> SManga.ONGOING
+                "completed" -> SManga.COMPLETED
+                "paused" -> SManga.ON_HIATUS
                 else -> SManga.UNKNOWN
             }
-
-            val img = document.selectFirst("div.info-cover img.thumbnail")
-            thumbnail_url = img?.absUrl("src")
-
+            thumbnail_url = document.selectFirst("#btn-manga-bookmark")?.absUrl("data-cover")?.ifEmpty { null }
             initialized = true
         }
     }
@@ -253,20 +229,35 @@ class Klto9 : HttpSource() {
 
     // ============================= Utilities =============================
 
-    private val bgImageRegex = Regex("""url\(['"]?([^'"]+)['"]?\)""")
-    private val authorRegex = Regex("""Author\(s\)</b>:\s*<small><a[^>]*>([^<]+)""")
+    private val coverRegex = Regex("""cover\.php[?,]q?u=([\w-]+)""")
     private val imageLoadRegex = Regex("""load_image\((\d+)""")
 
-    private fun Element.style(): String? {
-        val style = attr("style")
-        val match = bgImageRegex.find(style)
-        return match?.groupValues?.get(1)
+    // The list shows small copies: cover.php?u=<address in base64>, or xcover.php,qu=<...>
+    // when rewritten by PageSpeed, which also inlines some of them as data: urls.
+    private fun Element.coverUrl(): String? {
+        val src = absUrl("src")
+        val encoded = coverRegex.find(src)?.groupValues?.get(1)
+        return when {
+            encoded != null -> Base64.decode(encoded, Base64.URL_SAFE).decodeToString()
+            src.startsWith("http") -> src
+            else -> null
+        }
     }
+
+    private fun Document.creators(path: String): String? = select("a.cinema-meta-link[href^=$path]")
+        .map { it.text() }
+        .filter { it != PLACEHOLDER }
+        .joinToString()
+        .ifEmpty { null }
 
     private fun getRandomString(length: Int): String {
         val allowedChars = ('A'..'Z') + ('a'..'z') + ('0'..'9')
         return (1..length)
             .map { allowedChars.random() }
             .joinToString("")
+    }
+
+    companion object {
+        private const val PLACEHOLDER = "Updating"
     }
 }
