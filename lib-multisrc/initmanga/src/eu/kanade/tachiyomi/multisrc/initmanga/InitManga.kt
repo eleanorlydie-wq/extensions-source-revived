@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.multisrc.initmanga
 
 import android.util.Base64
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.MangasPage
@@ -13,10 +14,14 @@ import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.tryParse
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Headers
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
@@ -37,6 +42,7 @@ abstract class InitManga(
     dateFormatStr: String = "yyyy-MM-dd'T'HH:mm:ss",
     private val popularUrlSlug: String = mangaUrlDirectory,
     private val latestUrlSlug: String = "son-guncellemeler",
+    private val filterUrlSlug: String? = null,
 ) : HttpSource() {
 
     override val supportsLatest = true
@@ -115,6 +121,8 @@ abstract class InitManga(
             ?: element.selectFirst("a")
 
         title = element.select("h3").text().ifEmpty {
+            element.select("a.uk-link-heading").text()
+        }.ifEmpty {
             element.select("a").clone()
                 .apply {
                     select("span, small").remove()
@@ -169,9 +177,15 @@ abstract class InitManga(
             return GET(finalUrl, headers)
         }
 
-        val urlBuilder = "$baseUrl/wp-json/initlise/v1/search".toHttpUrl().newBuilder()
-        urlBuilder.addQueryParameter("term", query)
-        urlBuilder.addQueryParameter("page", page.toString())
+        // The search API returns nothing for an empty term, filters alone need the site's filter page
+        val urlBuilder = if (query.isBlank() && filterUrlSlug != null) {
+            val path = if (page == 1) "" else "page/$page/"
+            "$baseUrl/$filterUrlSlug/$path".toHttpUrl().newBuilder()
+        } else {
+            "$baseUrl/wp-json/initlise/v1/search".toHttpUrl().newBuilder()
+                .addQueryParameter("term", query)
+                .addQueryParameter("page", page.toString())
+        }
 
         typeFilter?.state?.let { if (it > 0) urlBuilder.addQueryParameter("type", typeValues[it]) }
         statusFilter?.state?.let { if (it > 0) urlBuilder.addQueryParameter("status", statusValues[it]) }
@@ -195,15 +209,15 @@ abstract class InitManga(
             }
             val mangas = document.select(searchMangaSelector()).map { searchMangaFromElement(it) }
 
-            val hasNextPage = document.selectFirst("ul.uk-pagination li:not(#prev-link) a:not(:matchesOwn(\\S))[href^=http]") != null
+            val hasNextPage = document.selectFirst(popularMangaNextPageSelector()) != null
 
             return MangasPage(mangas, hasNextPage)
         }
 
         val list = response.parseAs<List<Dto>>()
-        val mangas = list.map { it.toSManga() }
+        val mangas = list.filter { it.isManga }.map { it.toSManga() }
 
-        return MangasPage(mangas, false)
+        return MangasPage(mangas, list.size >= SEARCH_PAGE_SIZE)
     }
 
     open fun searchMangaSelector() = popularMangaSelector()
@@ -229,7 +243,7 @@ abstract class InitManga(
 
         genre = document.select("div.uk-flex.uk-flex-nowrap.uk-flex-left.uk-grid-small.uk-grid span.uk-label-contest").joinToString { it.text().removePrefix("#").trim() }
         if (genre.isNullOrEmpty()) {
-            genre = document.select("div#genre-tags a").joinToString { it.text() }
+            genre = document.select("div#genre-tags a:not(.uk-disabled)").joinToString { it.text() }
         }
 
         author = document.select("div.manga-info-details:contains(Yazar) a").text()
@@ -266,32 +280,43 @@ abstract class InitManga(
 
     override fun chapterListParse(response: Response): List<SChapter> {
         val chapters = mutableListOf<SChapter>()
-        var document = response.asJsoup()
         val baseUrlReq = response.request.url
-        var page = 2
+        var documents = listOf(response.asJsoup())
+        var lastPage = 1
 
-        do {
-            val items = document.select(chapterListSelector())
-            if (items.isEmpty()) break
-
-            chapters.addAll(items.map(::chapterFromElement))
-
-            val nextUrl = baseUrlReq.newBuilder()
-                .addPathSegment("bolum")
-                .addPathSegment("page")
-                .addPathSegment(page.toString())
-                .build()
-
-            page++
-
-            document = client.newCall(GET(nextUrl, headers)).execute().use { nextResponse ->
-                nextResponse.asJsoup()
+        while (documents.isNotEmpty()) {
+            documents.forEach { document ->
+                chapters.addAll(document.select(chapterListSelector()).map(::chapterFromElement))
             }
 
-            val hasNextPage = document.selectFirst("ul.uk-pagination a:not(:matchesOwn(\\S))[href^=http]") != null
-        } while (hasNextPage)
+            // The pagination also links the last page, so all the others can be loaded at once
+            val nextPages = lastPage + 1..lastChapterPage(documents.last())
+            lastPage = maxOf(lastPage, nextPages.last)
+
+            documents = runBlocking {
+                nextPages.map { page -> async { chapterPage(baseUrlReq, page) } }.awaitAll()
+            }
+        }
 
         return chapters
+    }
+
+    private fun lastChapterPage(document: Document): Int = document.select("ul.uk-pagination a[href*=/bolum/page/]")
+        .mapNotNull { it.attr("href").substringAfter("/bolum/page/").takeWhile(Char::isDigit).toIntOrNull() }
+        .maxOrNull() ?: 1
+
+    private suspend fun chapterPage(mangaUrl: HttpUrl, page: Int): Document {
+        val url = mangaUrl.newBuilder()
+            .addPathSegment("bolum")
+            .addPathSegment("page")
+            .addPathSegment(page.toString())
+            .addPathSegment("")
+            .build()
+
+        return client.newCall(GET(url, headers)).await().use {
+            if (!it.isSuccessful) throw IOException("HTTP ${it.code}")
+            it.asJsoup()
+        }
     }
 
     open fun chapterListSelector() = "div.chapter-item"
@@ -305,6 +330,9 @@ abstract class InitManga(
         if (name.isBlank()) {
             name = rawName
         }
+        if (element.selectFirst("[uk-icon*='icon: lock']") != null) {
+            name = "🔒 $name"
+        }
 
         val dateStr = element.select("time").attr("datetime")
         date_upload = fallbackDateFormatter.tryParse(dateStr)
@@ -316,6 +344,10 @@ abstract class InitManga(
     }
 
     open fun pageListParse(document: Document): List<Page> {
+        if (document.selectFirst("div.lock-card") != null) {
+            throw Exception("Bu bölüm kilitli. WebView üzerinden giriş yapın")
+        }
+
         val encryptedData = document.selectFirst("script[src*=dmFyIElua]")?.attr("src")
             ?.substringAfter("base64,")
             ?.substringBeforeLast("\"")
@@ -398,10 +430,17 @@ abstract class InitManga(
         }
     }
 
-    private fun fallbackPages(document: Document): List<Page> = document.select("div#chapter-content img[src]").mapIndexed { i, img ->
-        val src = img.absUrl("src").ifEmpty { img.absUrl("data-src") }
+    // Lazy loaded images keep a "data:" placeholder in src
+    private fun fallbackPages(document: Document): List<Page> = document.select("div#chapter-content img").mapNotNull { img ->
+        LAZY_IMAGE_ATTRIBUTES.map { img.absUrl(it) }.firstOrNull { it.startsWith("http") }
+    }.mapIndexed { i, src ->
         Page(i, imageUrl = src)
     }
 
     override fun imageUrlParse(response: Response) = throw UnsupportedOperationException()
+
+    companion object {
+        private const val SEARCH_PAGE_SIZE = 10
+        private val LAZY_IMAGE_ATTRIBUTES = listOf("data-original-src", "data-src", "src")
+    }
 }
