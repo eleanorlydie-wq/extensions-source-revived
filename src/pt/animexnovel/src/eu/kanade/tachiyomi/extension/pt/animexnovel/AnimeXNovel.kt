@@ -62,7 +62,7 @@ class AnimeXNovel : HttpSource() {
 
     // ========================== Latest ====================================
 
-    override fun latestUpdatesRequest(page: Int): Request = GET(baseUrl)
+    override fun latestUpdatesRequest(page: Int): Request = GET(baseUrl, headers)
 
     override fun latestUpdatesParse(response: Response): MangasPage {
         val mangas = response.asJsoup()
@@ -77,7 +77,7 @@ class AnimeXNovel : HttpSource() {
         val form = FormBody.Builder()
             .add("action", "axn_filter_obras")
             .add("posts_per_page", "21")
-            .add("search", query)
+            .add("search", query.trim())
             .add("paged", page.toString())
             .apply {
                 filters.filterIsInstance<BoxList>()
@@ -94,43 +94,33 @@ class AnimeXNovel : HttpSource() {
                     .forEach { filter -> add("terms[]", filter.id) }
             }
             .build()
-        return POST("$baseUrl/wp-admin/admin-ajax.php", headers, form)
+        return POST("$baseUrl/wp-admin/admin-ajax.php#$page", headers, form)
     }
 
-    private var lastManga: SManga? = null
-
     override fun searchMangaParse(response: Response): MangasPage {
-        val mangas = response.asJsoup().select("a.axn-card").map(::mangaFromElement).toMutableList()
-        val hasNextPage = mangas.isNotEmpty() && mangas.size > 1
+        val document = response.asJsoup()
+        val mangas = document.select("a.axn-card").map(::mangaFromElement)
+        val page = response.request.url.fragment!!.toInt()
+        val lastPage = document.selectFirst("#axn-ajax-data")?.attr("data-max")?.toIntOrNull() ?: 1
 
-        when {
-            hasNextPage -> {
-                lastManga = mangas.removeAt(mangas.lastIndex)
-            }
-            else -> {
-                lastManga?.let { mangas += it }
-            }
-        }
-
-        return MangasPage(mangas, hasNextPage = hasNextPage)
+        return MangasPage(mangas, hasNextPage = page < lastPage)
     }
 
     // ========================== Details ===================================
 
     override fun mangaDetailsParse(response: Response) = SManga.create().apply {
         val document = response.asJsoup()
-        title = document.selectFirst("meta[itemprop=name]")!!.attr("content")
-        thumbnail_url = document.selectFirst("meta[itemprop=image]")?.absUrl("content")
-        author = document.selectFirst("li:contains(Autor:)")?.text()?.substringAfter(":")?.trim()
-        artist = document.selectFirst("li:contains(Arte:)")?.text()?.substringAfter(":")?.trim()
-        genre = document.selectFirst("meta[itemprop=genre]")?.attr("content")
-        description = document.selectFirst("meta[itemprop=description]")?.attr("content")
-        document.selectFirst("meta[itemprop=creativeWorkStatus]")?.attr("content")?.let {
-            status = when (it.lowercase()) {
-                "ongoing" -> SManga.ONGOING
-                "completed" -> SManga.COMPLETED
-                else -> SManga.UNKNOWN
-            }
+        title = document.selectFirst("h1")!!.text()
+        thumbnail_url = document.selectFirst("meta[property=og:image]")?.absUrl("content")
+            ?.replaceFirst("http://", "https://")
+        author = document.selectFirst("li:matches(^Autora?:)")?.text()?.substringAfter(":")?.trim()
+        artist = document.selectFirst("li:matches(^Arte:)")?.text()?.substringAfter(":")?.trim()
+
+        // Written by hand on the site, so it can be missing or broken
+        runCatching { document.selectFirst("#axn-data")?.data()?.parseAs<MangaDto>() }.getOrNull()?.let {
+            genre = it.genres
+            description = it.description
+            status = it.status
         }
 
         setUrlWithoutDomain(document.location())
@@ -140,44 +130,63 @@ class AnimeXNovel : HttpSource() {
 
     override fun fetchChapterList(manga: SManga): Observable<List<SChapter>> = Observable.fromCallable {
         val document = client.newCall(mangaDetailsRequest(manga))
-            .execute().asJsoup()
+            .execute().also(::checkResponse).asJsoup()
 
-        val category = document.selectFirst(".axn-chapters-container")
+        val category = document.selectFirst("[data-categoria]")
             ?.attr("data-categoria")
-            ?: return@fromCallable emptyList()
+            ?: throw Exception("Lista de capítulos não encontrada no site")
 
         val url = "$baseUrl/wp-json/wp/v2/posts".toHttpUrl().newBuilder()
             .addQueryParameter("categories", category)
             .addQueryParameter("orderby", "date")
             .addQueryParameter("order", "desc")
             .addQueryParameter("per_page", "100")
+            .addQueryParameter("_fields", "title,date,slug")
 
         val chapterList = mutableListOf<SChapter>()
         var page = 1
         while (true) {
             url.setQueryParameter("page", page.toString())
-            val response = client.newCall(GET(url.build(), headers)).execute()
-            if (!response.isSuccessful) {
-                break
-            }
-            chapterList += chapterListParse(response)
+            val response = client.newCall(GET(url.build(), headers))
+                .execute().also(::checkResponse)
+            val lastPage = response.header("X-WP-TotalPages")?.toIntOrNull()
+            val posts = response.parseAs<List<ChapterDto>>()
+            chapterList += posts.toChapters()
+            // Without the header, a full page means that there can be another one
+            if (lastPage?.let { page >= it } ?: (posts.size < 100)) break
             page++
         }
         chapterList
     }
 
-    override fun chapterListParse(response: Response): List<SChapter> = response.parseAs<List<ChapterDto>>().map(ChapterDto::toSChapter)
-        .filter { it.url.contains("capitulo") }
+    override fun chapterListParse(response: Response): List<SChapter> = response.parseAs<List<ChapterDto>>().toChapters()
+
+    private fun List<ChapterDto>.toChapters(): List<SChapter> = map(ChapterDto::toSChapter)
+        .filter { chapterSlugRegex.containsMatchIn(it.url) }
+
+    // The category also contains the post of the series itself
+    private val chapterSlugRegex = Regex("""capitulo|-ch-\d""")
 
     // ========================== Pages =====================================
 
-    private val pageContainerSelector = ".spice-block-img-gallery, .wp-block-gallery, .spnc-entry-content"
+    private val pageContainerSelector = ".spice-block-img-gallery, .wp-block-gallery, .spnc-entry-content, .leitor-cascata"
 
     override fun pageListParse(response: Response): List<Page> {
-        val container = response.asJsoup().selectFirst(pageContainerSelector)!!
-        return container.select("img").mapIndexed { index, element ->
+        val images = response.asJsoup().selectFirst(pageContainerSelector)?.select("img").orEmpty()
+        if (images.isEmpty()) {
+            throw Exception("Nenhuma imagem encontrada. Capítulos de novel (texto) não são suportados.")
+        }
+        return images.mapIndexed { index, element ->
             Page(index, imageUrl = element.absUrl("src"))
         }
+    }
+
+    override fun imageRequest(page: Page): Request {
+        // Some old chapters were saved with temporary addresses that never worked for readers
+        if (page.imageUrl!!.startsWith("blob:")) {
+            throw Exception("Esta imagem está quebrada no próprio site")
+        }
+        return super.imageRequest(page)
     }
 
     override fun imageUrlParse(response: Response): String = ""
@@ -249,6 +258,13 @@ class AnimeXNovel : HttpSource() {
     }
 
     // =========================== Utils ====================================
+
+    private fun checkResponse(response: Response) {
+        if (!response.isSuccessful) {
+            response.close()
+            throw Exception("O site respondeu com o erro HTTP ${response.code}")
+        }
+    }
 
     private fun mangaFromElement(element: Element): SManga = SManga.create().apply {
         title = element.selectFirst("h2, h3, .search-content")!!.text()
