@@ -2,8 +2,8 @@ ext {
     extName = 'TimelessToons'
     extClass = '.TimelessToons'
     themePkg = 'keyoapp'
-    baseUrl = 'https://timelesstoons.org/'
-    overrideVersionCode = 0
+    baseUrl = 'https://timelesstoons.net'
+    overrideVersionCode = 1
     isNsfw = false
 }
 
