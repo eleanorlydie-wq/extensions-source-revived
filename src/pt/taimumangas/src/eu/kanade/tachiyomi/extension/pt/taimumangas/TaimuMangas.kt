@@ -14,6 +14,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.Response
 import rx.Observable
+import java.io.IOException
 
 class TaimuMangas : HttpSource() {
 
@@ -26,7 +27,7 @@ class TaimuMangas : HttpSource() {
     override val supportsLatest = true
 
     override val client = network.client.newBuilder()
-        .rateLimit(2)
+        .rateLimit(2) { it.host == API_HOST }
         .build()
 
     override fun headersBuilder() = super.headersBuilder()
@@ -82,7 +83,10 @@ class TaimuMangas : HttpSource() {
             while (chapterPage.hasMore) {
                 chapterPage = client.newCall(chapterListRequest(manga, chapterPage.page + 1))
                     .execute()
-                    .use { it.parseAs<ChapterListResponse>() }
+                    .use {
+                        if (!it.isSuccessful) throw IOException("HTTP error ${it.code}")
+                        it.parseAs<ChapterListResponse>()
+                    }
                 chapters += chapterPage.items
             }
 
@@ -172,7 +176,8 @@ class TaimuMangas : HttpSource() {
     private fun extractIdentifier(url: String): String = url.trimEnd('/').substringAfterLast('/')
 
     companion object {
-        private const val API_BASE_URL = "https://apiv2.taimumangas.com/api/v1/reader"
+        private const val API_HOST = "api.taimumangas.com"
+        private const val API_BASE_URL = "https://$API_HOST/api/v1/reader"
         private const val PAGE_SIZE = 24
         private const val CHAPTER_PAGE_SIZE = 100
     }
