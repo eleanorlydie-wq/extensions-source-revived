@@ -24,10 +24,19 @@ class SearchVariables(
     private val input: Input,
 )
 
+@Suppress("unused")
 @Serializable
 class Input(
-    @Suppress("unused")
     private val keyword: String,
+    private val tagSlugGroups: List<TagGroup>,
+    private val page: Int,
+    private val limit: Int,
+)
+
+@Suppress("unused")
+@Serializable
+class TagGroup(
+    private val tagSlugs: List<String>,
 )
 
 @Suppress("unused")
@@ -53,7 +62,7 @@ class VolumeViewerVariables(
 // Responses
 @Serializable
 class SeriesResponse(
-    @JsonNames("genre") val homeSection: HomeSection,
+    val homeSection: HomeSection,
 )
 
 @Serializable
@@ -104,7 +113,13 @@ class Cover(
 
 @Serializable
 class SearchResponse(
-    val search: List<Comic>,
+    val searchComics: SearchComics,
+)
+
+@Serializable
+class SearchComics(
+    val comics: List<Comic>,
+    val hasNextPage: Boolean,
 )
 
 @Serializable
@@ -124,7 +139,7 @@ class DeatilsComic(
     private val rating: Int?,
     private val creators: List<String>?,
     private val publisher: String?,
-    private val metadata: Metadata?,
+    private val completed: Boolean?,
     private val cover: Cover?,
     private val genres: List<Genre>?,
 ) {
@@ -142,15 +157,10 @@ class DeatilsComic(
             }
         }
         genre = genres?.joinToString { it.name }
-        status = if (metadata?.completed == true) SManga.COMPLETED else SManga.ONGOING
+        status = if (completed == true) SManga.COMPLETED else SManga.ONGOING
         thumbnail_url = cover?.url
     }
 }
-
-@Serializable
-class Metadata(
-    val completed: Boolean?,
-)
 
 @Serializable
 class Genre(

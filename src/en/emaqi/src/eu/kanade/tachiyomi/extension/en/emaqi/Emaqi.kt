@@ -13,7 +13,7 @@ import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
-import keiyoushi.utils.firstInstance
+import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.graphQLPost
 import keiyoushi.utils.parseAs
@@ -96,32 +96,21 @@ class Emaqi :
     override fun latestUpdatesParse(response: Response): MangasPage = popularMangaParse(response)
 
     override fun searchMangaRequest(page: Int, query: String, filters: FilterList): Request {
-        if (query.isNotBlank()) {
-            return graphQLPost(
-                apiUrl,
-                headers,
-                SEARCH_QUERY,
-                "Search",
-                SearchVariables(Input(query)),
-            )
-        }
-
-        if (page == 1) cursor = null
-        val genre = filters.firstInstance<GenreFilter>()
+        val genre = filters.firstInstanceOrNull<GenreFilter>()?.value.orEmpty()
+        val tagSlugGroups = if (genre.isEmpty()) emptyList() else listOf(TagGroup(listOf(genre)))
         return graphQLPost(
-            "$apiUrl#genre",
+            apiUrl,
             headers,
-            GENRE_QUERY,
-            "FetchGenre",
-            SeriesVariables(genre.value, cursor),
+            SEARCH_QUERY,
+            "Search",
+            SearchVariables(Input(query.trim(), tagSlugGroups, page, SEARCH_LIMIT)),
         )
     }
 
     override fun searchMangaParse(response: Response): MangasPage {
-        if (response.request.url.fragment == "genre") return popularMangaParse(response)
-        val result = response.parseGraphQLAs<SearchResponse>()
-        val mangas = result.search.map { it.toSManga() }
-        return MangasPage(mangas, false)
+        val result = response.parseGraphQLAs<SearchResponse>().searchComics
+        val mangas = result.comics.map { it.toSManga() }
+        return MangasPage(mangas, result.hasNextPage)
     }
 
     override fun getFilterList() = FilterList(
@@ -374,6 +363,7 @@ class Emaqi :
         private const val TOKEN = "token"
         private const val REFRESH = "refresh"
         private const val EXPIRES = "expires"
+        private const val SEARCH_LIMIT = 40
         private const val LOGIN_KEY = "AIzaSyC6NaQ5vOOartIGTPJHGgSP1OBjpSNKrZo"
     }
 }

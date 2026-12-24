@@ -27,38 +27,16 @@ val SERIES_QUERY = $$"""
 
 val SEARCH_QUERY = $$"""
     query Search($input: SearchInput!) {
-      search(input: $input) {
-        comicId
-        title
-        slug
-        cover {
+      searchComics(input: $input) {
+        comics {
+          comicId
+          title
+          slug
+          cover {
             url
-        }
-      }
-    }
-""".trimIndent()
-
-val GENRE_QUERY = $$"""
-    query FetchGenre($slug: String!, $mangaAfter: String) {
-      genre(slug: $slug) {
-        mangaConn(first: 40, after: $mangaAfter) {
-          edges {
-            node {
-              comic {
-                comicId
-                slug
-                title
-                cover {
-                  url
-                }
-              }
-            }
-          }
-          pageInfo {
-            hasNextPage
-            endCursor
           }
         }
+        hasNextPage
       }
     }
 """.trimIndent()
@@ -72,9 +50,7 @@ val DETAILS_QUERY = $$"""
           rating
           creators
           publisher
-          metadata {
-            completed
-          }
+          completed
           cover {
             url
           }
