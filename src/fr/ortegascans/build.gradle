@@ -1,7 +1,7 @@
 ext {
 	extName = 'Ortega Scans'
 	extClass = '.OrtegaScans'
-	extVersionCode = 1
+	extVersionCode = 2
 	isNsfw = true
 }
 

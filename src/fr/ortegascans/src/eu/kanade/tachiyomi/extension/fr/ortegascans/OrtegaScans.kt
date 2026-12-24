@@ -113,7 +113,7 @@ class OrtegaScans :
         val dto = response.extractNextJs<ChapterListDataDto>()
             ?: throw Exception("Impossible d'extraire la liste des chapitres")
         val slug = response.request.url.pathSegments[1]
-        val hidePremium = preferences.getBoolean(PREF_HIDE_PREMIUM, false)
+        val hidePremium = preferences.getBoolean(PREF_HIDE_PREMIUM, true)
 
         return dto.chapters
             .filter { !hidePremium || !it.isPremium }
@@ -128,6 +128,9 @@ class OrtegaScans :
     override fun pageListParse(response: Response): List<Page> {
         val dto = response.extractNextJs<PageListDto>()
             ?: throw Exception("Impossible d'extraire la liste des pages")
+        if (dto.images.isEmpty()) {
+            throw Exception("Chapitre premium : pas encore accessible gratuitement sur le site")
+        }
         return dto.images.map {
             val url = if (it.url.startsWith("http")) {
                 it.url

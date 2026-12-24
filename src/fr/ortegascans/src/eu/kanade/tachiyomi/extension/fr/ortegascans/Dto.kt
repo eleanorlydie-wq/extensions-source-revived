@@ -33,12 +33,11 @@ class SeriesDto(
     val id: String,
     val title: String,
     val slug: String,
-    val coverImage: String,
 ) {
     fun toSManga(baseUrl: String) = SManga.create().apply {
         url = MangaUrl(slug, id).toJsonString()
         title = this@SeriesDto.title
-        thumbnail_url = "$baseUrl/${coverImage.replace("storage/", "api/")}"
+        thumbnail_url = "$baseUrl/api/covers/$slug.webp"
     }
 }
 
@@ -53,17 +52,16 @@ class MangaDto(
     val title: String,
     val slug: String,
     val description: String? = null,
-    val coverImage: String,
     val status: String? = null,
     val author: String? = null,
     val artist: String? = null,
     val alternativeNames: String? = null,
-    val categories: List<CategoryDto> = emptyList(),
+    val categories: List<String> = emptyList(),
 ) {
     fun toSManga(baseUrl: String) = SManga.create().apply {
         url = MangaUrl(slug, id).toJsonString()
         title = this@MangaDto.title
-        thumbnail_url = "$baseUrl/${coverImage.replace("storage/", "api/")}"
+        thumbnail_url = "$baseUrl/api/covers/$slug.webp"
         description = listOfNotNull(
             this@MangaDto.description,
             this@MangaDto.alternativeNames?.let { "Noms alternatifs : $it" },
@@ -71,14 +69,9 @@ class MangaDto(
         author = this@MangaDto.author
         artist = this@MangaDto.artist
         status = parseStatus(this@MangaDto.status)
-        genre = categories.joinToString { it.name }
+        genre = categories.joinToString()
     }
 }
-
-@Serializable
-class CategoryDto(
-    val name: String,
-)
 
 @Serializable
 class ChapterListDataDto(
