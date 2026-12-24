@@ -1,0 +1,5 @@
+# Packages that stay published although this branch has no src/<lang>/<name> folder for them,
+# one full package name per line. Text after a # is a comment.
+#
+# Use this for an extension that is no longer built here, and for one whose package name
+# differs from its folder name. Its published files are left as they are.

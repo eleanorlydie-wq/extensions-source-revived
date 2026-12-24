@@ -1,0 +1,9 @@
+# Packages to remove from the published repo, one full package name per line.
+# Text after a # is a comment.
+#
+# This is the only way an extension leaves the index, the second index and the apk folder.
+# Deleting or renaming a source folder does not unpublish anything: the run fails until the
+# old package is listed here or in kept-without-source.txt.
+#
+# Example:
+# eu.kanade.tachiyomi.extension.en.example  # site closed, checked on 2026-01-31
