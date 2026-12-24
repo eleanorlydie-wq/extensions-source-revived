@@ -1,9 +1,7 @@
 ext {
     extName = 'Yaoihub'
     extClass = '.Yaoihub'
-    themePkg = 'madara'
-    baseUrl = 'https://yaoihub.org'
-    overrideVersionCode = 3
+    extVersionCode = 56
     isNsfw = true
 }
 
