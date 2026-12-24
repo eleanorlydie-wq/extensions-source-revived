@@ -93,11 +93,7 @@ abstract class MangaTaro(
                             title = it.title.unescapeHtml()
                             thumbnail_url = it.thumbnail
                             description = it.description.unescapeHtml()
-                            status = when (it.status) {
-                                "Ongoing" -> SManga.ONGOING
-                                "Completed" -> SManga.COMPLETED
-                                else -> SManga.UNKNOWN
-                            }
+                            status = it.status.toStatus()
                         }
                     }
 
@@ -130,7 +126,8 @@ abstract class MangaTaro(
     override fun searchMangaParse(response: Response): MangasPage {
         val data = response.parseAs<List<BrowseManga>>()
 
-        val mangas = data.filter { it.type != "Novel" && it.url.isNotBlank() }
+        // The site's own notices are listed too, without a manga address
+        val mangas = data.filter { it.type != "Novel" && "/manga/" in it.url }
             .map(::browseMangaToSManga)
 
         return MangasPage(
@@ -144,11 +141,7 @@ abstract class MangaTaro(
         title = manga.title.unescapeHtml()
         thumbnail_url = manga.cover
         description = manga.description.unescapeHtml()
-        status = when (manga.status) {
-            "Ongoing" -> SManga.ONGOING
-            "Completed" -> SManga.COMPLETED
-            else -> SManga.UNKNOWN
-        }
+        status = manga.status.toStatus()
     }
 
     private fun deeplinkHandler(query: String): Observable<MangasPage> {
@@ -230,12 +223,7 @@ abstract class MangaTaro(
             url = MangaUrl(data.id.toString(), data.slug).toJsonString()
             title = data.title.rendered.unescapeHtml()
             description = Jsoup.parseBodyFragment(data.content.rendered).wholeText().unescapeHtml()
-            genre = buildSet {
-                addAll(data.embedded.getTerms("post_tag"))
-                if (listOf("Manhwa", "Manhua", "Manga").none { this.contains(it) }) {
-                    add(data.type)
-                }
-            }.joinToString()
+            genre = data.embedded.getTerms("post_tag").joinToString()
             author = data.embedded.getTerms("manga_author").joinToString()
             status = response.request.url.fragment!!.toInt()
             thumbnail_url = data.embedded.featuredMedia.firstOrNull()?.url
@@ -251,37 +239,48 @@ abstract class MangaTaro(
 
     // ======================== Chapters =========================
     override fun chapterListRequest(manga: SManga): Request {
+        val dto = manga.url.parseAs<MangaUrl>()
+
+        return chapterListRequest(dto.id, dto.group?.toString(), 0)
+    }
+
+    private fun chapterListRequest(mangaId: String, group: String?, offset: Int): Request {
         val timestamp = System.currentTimeMillis() / 1000
         val token = md5(
             "${timestamp}mng_ch_${isoDateFormatter.format(Date())}",
         ).substring(0, 16)
 
-        val dto = manga.url.parseAs<MangaUrl>()
-
         val url = "$baseUrl/auth/manga-chapters".toHttpUrl().newBuilder().apply {
-            addQueryParameter("manga_id", dto.id)
-            addQueryParameter("offset", "0")
-            addQueryParameter("limit", "9999")
+            addQueryParameter("manga_id", mangaId)
+            addQueryParameter("offset", offset.toString())
+            addQueryParameter("limit", "500")
             addQueryParameter("order", "DESC")
             addQueryParameter("_t", token)
             addQueryParameter("_ts", timestamp.toString())
-            dto.group?.let {
-                addQueryParameter("group_id", it.toString())
-            }
+            group?.let { addQueryParameter("group_id", it) }
         }.build()
 
         return GET(url, headers)
     }
 
     override fun chapterListParse(response: Response): List<SChapter> {
-        countViews(response.request.url.queryParameter("manga_id")!!)
+        val url = response.request.url
+        val mangaId = url.queryParameter("manga_id")!!
+        countViews(mangaId)
 
-        val data = response.parseAs<ChapterList>()
+        // The site sends at most 500 chapters per request
+        var data = response.parseAs<ChapterList>()
+        val allChapters = data.chapters.toMutableList()
+        while (data.hasMore && data.chapters.isNotEmpty()) {
+            val request = chapterListRequest(mangaId, url.queryParameter("group_id"), allChapters.size)
+            data = client.newCall(request).asObservableSuccess().toBlocking().first().parseAs()
+            allChapters += data.chapters
+        }
 
         val placeholders = listOf(null, "", "N/A", "—")
         var hasScanlator = false
 
-        val chapters = data.chapters.filter {
+        val chapters = allChapters.filter {
             it.language.equals(lang, ignoreCase = true)
         }.map {
             SChapter.create().apply {
@@ -315,7 +314,7 @@ abstract class MangaTaro(
     // ========================== Pages ==========================
     override fun pageListRequest(chapter: SChapter): Request {
         val chapterId = getChapterUrl(chapter).toHttpUrl()
-            .pathSegments.last()
+            .pathSegments.last(String::isNotEmpty)
             .substringAfterLast("-")
 
         val url = "$baseUrl/auth/chapter-content".toHttpUrl().newBuilder()
@@ -350,6 +349,14 @@ abstract class MangaTaro(
         } else {
             throw Exception("Expected manga or read path, got $this")
         }
+    }
+
+    private fun String.toStatus() = when (this) {
+        "Ongoing" -> SManga.ONGOING
+        "Completed" -> SManga.COMPLETED
+        "Hiatus" -> SManga.ON_HIATUS
+        "Cancelled" -> SManga.CANCELLED
+        else -> SManga.UNKNOWN
     }
 
     private fun String.parseRelativeDate(): Long {
@@ -444,11 +451,9 @@ abstract class MangaTaroGroup(
 
     override fun fetchSearchManga(page: Int, query: String, filters: FilterList): Observable<MangasPage> = Observable.fromCallable {
         if (libraryCached.isEmpty()) {
-            do {
-                val mangasPage = fetchPopularManga(page)
-                    .toBlocking().first()
-                libraryCached += mangasPage.mangas
-            } while (mangasPage.hasNextPage)
+            libraryCached += (1..groupsMapped.size).flatMap {
+                fetchPopularManga(it).toBlocking().first().mangas
+            }
         }
         MangasPage(libraryCached.filter { it.title.contains(query, ignoreCase = true) }, false)
     }

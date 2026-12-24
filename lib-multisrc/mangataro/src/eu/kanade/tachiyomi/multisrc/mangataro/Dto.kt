@@ -79,7 +79,6 @@ class MangaDetails(
     val slug: String,
     val title: Rendered,
     val content: Rendered,
-    val type: String,
     @SerialName("_embedded")
     val embedded: Embedded,
 )
@@ -114,6 +113,8 @@ class Rendered(
 @Serializable
 class ChapterList(
     val chapters: List<Chapter>,
+    @SerialName("has_more")
+    val hasMore: Boolean = false,
 )
 
 @Serializable
