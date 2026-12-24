@@ -3,10 +3,6 @@ package eu.kanade.tachiyomi.extension.id.komikcast
 import eu.kanade.tachiyomi.source.model.Filter
 import okhttp3.HttpUrl
 
-interface UriFilter {
-    fun addToFilter(builder: StringBuilder)
-}
-
 interface UriQueryFilter {
     fun addToQuery(builder: HttpUrl.Builder)
 }
@@ -30,29 +26,23 @@ open class UriPartFilter(
     }
 }
 
-open class UriMultiSelectOption(name: String, val value: String) : Filter.CheckBox(name)
+open class UriMultiSelectOption(name: String) : Filter.CheckBox(name)
 
 open class UriMultiSelectFilter(
     name: String,
     private val field: String,
-    private val options: Array<Pair<String, String>>,
+    options: Array<String>,
 ) : Filter.Group<UriMultiSelectOption>(
     name,
-    options.map { UriMultiSelectOption(it.first, it.second) },
+    options.map { UriMultiSelectOption(it) },
 ),
-    UriFilter {
-    override fun addToFilter(builder: StringBuilder) {
-        state.filter { it.state }.forEach {
-            appendFilter(builder, "$field==${it.value}")
+    UriQueryFilter {
+    override fun addToQuery(builder: HttpUrl.Builder) {
+        val selected = state.filter { it.state }.joinToString(",") { it.name.lowercase() }
+        if (selected.isNotEmpty()) {
+            builder.addQueryParameter(field, selected)
         }
     }
-}
-
-private fun appendFilter(builder: StringBuilder, filter: String) {
-    if (builder.isNotEmpty()) {
-        builder.append(';')
-    }
-    builder.append(filter)
 }
 
 class SortFilter :
@@ -60,22 +50,11 @@ class SortFilter :
         "Sort",
         "sort",
         arrayOf(
-            Pair("Popular", "popularity"),
-            Pair("Terbaru", "latest"),
+            Pair("Popular", "popular"),
+            Pair("Terbaru", "new"),
             Pair("Rating", "rating"),
-            Pair("A-Z", "title"),
+            Pair("A-Z", "az"),
         ),
-    )
-
-class SortOrderFilter :
-    UriPartFilter(
-        "Sort Order",
-        "sortOrder",
-        arrayOf(
-            Pair("Desc", "desc"),
-            Pair("Asc", "asc"),
-        ),
-        default = "desc",
     )
 
 class StatusFilter :
@@ -118,55 +97,55 @@ class TypeFilter :
 class GenreFilter :
     UriMultiSelectFilter(
         "Genre",
-        "genreIds",
+        "genre",
         arrayOf(
-            Pair("4-Koma", "11"),
-            Pair("Action", "19"),
-            Pair("Adult", "49"),
-            Pair("Adventure", "16"),
-            Pair("Comedy", "22"),
-            Pair("Cooking", "7"),
-            Pair("Demons", "40"),
-            Pair("Drama", "29"),
-            Pair("Ecchi", "47"),
-            Pair("Fantasy", "28"),
-            Pair("Game", "17"),
-            Pair("Gender Bender", "41"),
-            Pair("Gore", "15"),
-            Pair("Harem", "34"),
-            Pair("Historical", "10"),
-            Pair("Horror", "18"),
-            Pair("Isekai", "6"),
-            Pair("Josei", "23"),
-            Pair("Magic", "35"),
-            Pair("Martial Arts", "46"),
-            Pair("Mature", "37"),
-            Pair("Mecha", "20"),
-            Pair("Medical", "9"),
-            Pair("Military", "36"),
-            Pair("Music", "44"),
-            Pair("Mystery", "39"),
-            Pair("One-Shot", "33"),
-            Pair("Police", "43"),
-            Pair("Psychological", "4"),
-            Pair("Reincarnation", "14"),
-            Pair("Romance", "26"),
-            Pair("School", "42"),
-            Pair("School Life", "2"),
-            Pair("Sci-Fi", "32"),
-            Pair("Seinen", "1"),
-            Pair("Shoujo", "31"),
-            Pair("Shoujo Ai", "27"),
-            Pair("Shounen", "30"),
-            Pair("Shounen Ai", "25"),
-            Pair("Slice of Life", "13"),
-            Pair("Sports", "12"),
-            Pair("Super Power", "45"),
-            Pair("Supernatural", "24"),
-            Pair("Thriller", "5"),
-            Pair("Tragedy", "38"),
-            Pair("Vampire", "21"),
-            Pair("Webtoons", "8"),
-            Pair("Yuri", "3"),
+            "4-Koma",
+            "Action",
+            "Adult",
+            "Adventure",
+            "Comedy",
+            "Cooking",
+            "Demons",
+            "Drama",
+            "Ecchi",
+            "Fantasy",
+            "Game",
+            "Gender Bender",
+            "Gore",
+            "Harem",
+            "Historical",
+            "Horror",
+            "Isekai",
+            "Josei",
+            "Magic",
+            "Martial Arts",
+            "Mature",
+            "Mecha",
+            "Medical",
+            "Military",
+            "Music",
+            "Mystery",
+            "One-Shot",
+            "Police",
+            "Psychological",
+            "Reincarnation",
+            "Romance",
+            "School",
+            "School Life",
+            "Sci-Fi",
+            "Seinen",
+            "Shoujo",
+            "Shoujo Ai",
+            "Shounen",
+            "Shounen Ai",
+            "Slice of Life",
+            "Sports",
+            "Super Power",
+            "Supernatural",
+            "Thriller",
+            "Tragedy",
+            "Vampire",
+            "Webtoons",
+            "Yuri",
         ),
     )

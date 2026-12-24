@@ -13,8 +13,8 @@ import java.util.TimeZone
 
 @Serializable
 class SeriesListResponse(
-    val data: List<SeriesItem>,
-    val meta: Meta? = null,
+    val series: List<SeriesItem>,
+    val seriesMeta: Meta? = null,
 )
 
 @Serializable
@@ -69,7 +69,8 @@ class Meta(
 
 @Serializable
 class SeriesDetailResponse(
-    val data: SeriesItem,
+    val series: List<SeriesItem>,
+    val chapters: List<ChapterItem>,
 )
 
 @Serializable
@@ -105,13 +106,8 @@ class ChapterData(
 )
 
 @Serializable
-class ChapterListResponse(
-    val data: List<ChapterItem>,
-)
-
-@Serializable
 class ChapterDetailResponse(
-    val data: ChapterItem,
+    val chapter: ChapterItem,
 )
 
 private val dateFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.ROOT).apply {

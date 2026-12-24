@@ -8,9 +8,10 @@ import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
 import keiyoushi.network.rateLimit
-import keiyoushi.utils.parseAs
+import keiyoushi.utils.extractNextJs
+import kotlinx.serialization.json.JsonObject
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.Interceptor
 import okhttp3.Request
 import okhttp3.Response
 
@@ -29,91 +30,69 @@ class VoraToon : HttpSource() {
 
     private val baseHost = baseUrl.toHttpUrl().host
 
-    private val apiUrl = "$baseUrl/api/proxy"
-
     override val client = network.client.newBuilder()
-        .addInterceptor(::proxyCookieInterceptor)
-        .rateLimit(3) { it.encodedPath.contains("/api/") }
+        .rateLimit(3) { it.host == baseHost }
         .build()
 
     override fun headersBuilder() = super.headersBuilder()
-        .set("Accept", "application/json")
         .set("Accept-language", "en-US,en;q=0.9,id;q=0.8")
         .set("Referer", "$baseUrl/")
 
-    // The API answers 403 until the home page has set the vt_proxy cookie.
-    private fun proxyCookieInterceptor(chain: Interceptor.Chain): Response {
-        val request = chain.request()
-        val response = chain.proceed(request)
-
-        if (response.code != 403 || request.url.host != baseHost || !request.url.encodedPath.contains("/api/")) {
-            return response
-        }
-        response.close()
-
-        chain.proceed(
-            request.newBuilder()
-                .url(baseUrl)
-                .removeHeader("Accept")
-                .build(),
-        ).close()
-
-        return chain.proceed(request)
+    private val rscHeaders by lazy {
+        headersBuilder()
+            .set("Accept", "*/*")
+            .set("RSC", "1")
+            .build()
     }
+
+    // Asks the site for the page data alone instead of the full HTML page.
+    // Without the "_rsc" parameter every request is answered with a redirect first.
+    private fun rscRequest(url: HttpUrl): Request = GET(url.newBuilder().addQueryParameter("_rsc", null).build(), rscHeaders)
 
     // ============================== Popular ===============================
 
-    override fun popularMangaRequest(page: Int) = seriesRequest(page, "popularity")
+    override fun popularMangaRequest(page: Int) = seriesRequest(page, "popular")
 
     override fun popularMangaParse(response: Response) = parseSeriesList(response)
 
     // ============================== Latest ================================
 
-    override fun latestUpdatesRequest(page: Int) = seriesRequest(page, "latest")
+    override fun latestUpdatesRequest(page: Int) = seriesRequest(page, "new")
 
     override fun latestUpdatesParse(response: Response) = parseSeriesList(response)
 
     private fun seriesRequest(page: Int, sort: String): Request {
-        val url = "$apiUrl/series".toHttpUrl().newBuilder()
-            .addQueryParameter("includeMeta", "true")
-            .addQueryParameter("take", "30")
+        val url = "$baseUrl/browse".toHttpUrl().newBuilder()
             .addQueryParameter("page", page.toString())
             .addQueryParameter("sort", sort)
-            .addQueryParameter("sortOrder", "desc")
             .build()
-        return GET(url, headers)
+        return rscRequest(url)
     }
 
     private fun parseSeriesList(response: Response): MangasPage {
-        val result = response.parseAs<SeriesListResponse>()
-        val hasNextPage = result.meta?.let { (it.page ?: 0) < (it.lastPage ?: 0) } ?: false
-        return MangasPage(result.data.map { it.toSManga() }, hasNextPage)
+        val result = response.extractNextJs<SeriesListResponse> {
+            it is JsonObject && "series" in it && "seriesMeta" in it
+        } ?: throw Exception("Series list not found")
+        val hasNextPage = result.seriesMeta?.let { (it.page ?: 0) < (it.lastPage ?: 0) } ?: false
+        return MangasPage(result.series.map { it.toSManga() }, hasNextPage)
     }
 
     // ============================== Search ================================
 
     override fun searchMangaRequest(page: Int, query: String, filters: FilterList): Request {
-        val url = "$apiUrl/series".toHttpUrl().newBuilder()
-            .addQueryParameter("includeMeta", "true")
-            .addQueryParameter("take", "30")
+        val url = "$baseUrl/browse".toHttpUrl().newBuilder()
             .addQueryParameter("page", page.toString())
         if (query.isNotEmpty()) {
-            url.addQueryParameter("title", query)
-        }
-        val filter = StringBuilder()
-        filters.filterIsInstance<UriFilter>().forEach { it.addToFilter(filter) }
-        if (filter.isNotEmpty()) {
-            url.addQueryParameter("filter", filter.toString())
+            url.addQueryParameter("q", query)
         }
         filters.filterIsInstance<UriQueryFilter>().forEach { it.addToQuery(url) }
-        return GET(url.build(), headers)
+        return rscRequest(url.build())
     }
 
     override fun searchMangaParse(response: Response) = parseSeriesList(response)
 
     override fun getFilterList() = FilterList(
         SortFilter(),
-        SortOrderFilter(),
         StatusFilter(),
         FormatFilter(),
         TypeFilter(),
@@ -122,27 +101,40 @@ class VoraToon : HttpSource() {
 
     // ============================== Details ===============================
 
-    override fun mangaDetailsRequest(manga: SManga) = GET("$apiUrl/series/${manga.getSlug(baseUrl)}", headers)
+    override fun getMangaUrl(manga: SManga) = "$baseUrl/series/${manga.getSlug(baseUrl)}"
 
-    override fun mangaDetailsParse(response: Response): SManga = response.parseAs<SeriesDetailResponse>().data.toSManga()
+    override fun mangaDetailsRequest(manga: SManga) = rscRequest(getMangaUrl(manga).toHttpUrl())
+
+    override fun mangaDetailsParse(response: Response): SManga = response.parseSeries().series.first().toSManga()
+
+    private fun Response.parseSeries() = extractNextJs<SeriesDetailResponse> {
+        it is JsonObject && "series" in it && "chapters" in it
+    } ?: throw Exception("Series not found")
 
     // ============================== Chapters ==============================
 
-    override fun chapterListRequest(manga: SManga) = GET("$apiUrl/series/${manga.getSlug(baseUrl)}/chapters", headers)
+    override fun chapterListRequest(manga: SManga) = mangaDetailsRequest(manga)
 
     override fun chapterListParse(response: Response): List<SChapter> {
-        val slug = response.request.url.pathSegments.let { it[it.size - 2] }
-        return response.parseAs<ChapterListResponse>().data.map { it.toSChapter(slug) }
+        val slug = response.request.url.pathSegments[1]
+        return response.parseSeries().chapters.map { it.toSChapter(slug) }
     }
 
     // ============================== Pages =================================
 
-    override fun pageListRequest(chapter: SChapter): Request {
+    override fun getChapterUrl(chapter: SChapter): String {
         val (slug, index) = chapter.getSlugAndIndex(baseUrl)
-        return GET("$apiUrl/series/$slug/chapters/$index", headers)
+        return "$baseUrl/series/$slug/chapter/$index"
     }
 
-    override fun pageListParse(response: Response): List<Page> = response.parseAs<ChapterDetailResponse>().data.toPageList()
+    override fun pageListRequest(chapter: SChapter) = rscRequest(getChapterUrl(chapter).toHttpUrl())
+
+    override fun pageListParse(response: Response): List<Page> {
+        val result = response.extractNextJs<ChapterDetailResponse> {
+            it is JsonObject && "chapter" in it
+        } ?: throw Exception("Chapter not found")
+        return result.chapter.toPageList().ifEmpty { throw Exception("No pages found") }
+    }
 
     override fun imageUrlParse(response: Response) = throw UnsupportedOperationException()
 }
