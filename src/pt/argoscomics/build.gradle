@@ -1,7 +1,7 @@
 ext {
     extName = 'Argos Comics'
     extClass = '.ArgosComics'
-    extVersionCode = 55
+    extVersionCode = 56
     isNsfw = false
 }
 

@@ -8,13 +8,17 @@ import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
+import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.network.rateLimit
 import keiyoushi.utils.extractNextJs
 import keiyoushi.utils.toJsonRequestBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration.Companion.seconds
 
 class ArgosComics : HttpSource() {
@@ -29,12 +33,55 @@ class ArgosComics : HttpSource() {
 
     override val versionId: Int = 2
 
+    private val baseUrlHost by lazy { baseUrl.toHttpUrl().host }
+
     override val client: OkHttpClient = network.client.newBuilder()
-        .rateLimit(3, 2.seconds)
+        .addInterceptor(::actionIdInterceptor)
+        .rateLimit(3, 2.seconds) { it.host == baseUrlHost && "/_next/static/" !in it.encodedPath }
         .build()
 
     private val rscHeaders by lazy {
         headersBuilder().set("rsc", "1").build()
+    }
+
+    // ======================== Action ids =============================
+
+    // The id of a server action changes when the site is redeployed, so requests
+    // carry the name of the action and the current id is read from the site's scripts.
+    private val actionIds = ConcurrentHashMap<String, String>()
+
+    private fun actionIdInterceptor(chain: Interceptor.Chain): Response {
+        val request = chain.request()
+        val action = request.header("Next-Action") ?: return chain.proceed(request)
+
+        fun proceedWith(id: String) = chain.proceed(request.newBuilder().header("Next-Action", id).build())
+
+        actionIds[action]?.let { id ->
+            val response = proceedWith(id)
+            if (response.code != 404) return response
+            response.close()
+            actionIds.remove(action)
+        }
+
+        val id = findActionId(chain, action)
+        actionIds[action] = id
+        return proceedWith(id)
+    }
+
+    private fun findActionId(chain: Interceptor.Chain, action: String): String {
+        val document = chain.proceed(GET(chain.request().url, headers)).use {
+            if (it.request.url.encodedPath == "/login") throw IOException("Login to read")
+            it.asJsoup()
+        }
+        val idRegex = Regex("""createServerReference\)?\("(\w+)"[^)]*"$action"\)""")
+
+        // The scripts of the page itself come after the shared ones
+        return document.select("script[src*=/chunks/]:not([nomodule]):not([id])").reversed()
+            .firstNotNullOfOrNull { script ->
+                val code = chain.proceed(GET(script.absUrl("src"), headers)).use { it.body.string() }
+                idRegex.find(code)?.groupValues?.get(1)
+            }
+            ?: throw IOException("Id of the action '$action' not found")
     }
 
     // ======================== Popular =============================
@@ -59,7 +106,7 @@ class ArgosComics : HttpSource() {
 
     override fun searchMangaRequest(page: Int, query: String, filters: FilterList): Request {
         val searchHeaders = headers.newBuilder()
-            .set("Next-Action", SEARCH_TOKEN)
+            .set("Next-Action", SEARCH_ACTION)
             .build()
         val payload = listOf(query).toJsonRequestBody()
         return POST(baseUrl, searchHeaders, payload)
@@ -78,7 +125,7 @@ class ArgosComics : HttpSource() {
         val url = getMangaUrl(manga)
         val payload = url.toHttpUrl().pathSegments.toJsonRequestBody()
         val detailsHeaders = headers.newBuilder()
-            .set("Next-Action", DETAILS_TOKEN)
+            .set("Next-Action", DETAILS_ACTION)
             .build()
         return POST(url, detailsHeaders, payload)
     }
@@ -89,7 +136,7 @@ class ArgosComics : HttpSource() {
 
     override fun chapterListRequest(manga: SManga): Request {
         val chaptersHeaders = headers.newBuilder()
-            .set("Next-Action", CHAPTERS_TOKEN)
+            .set("Next-Action", CHAPTERS_ACTION)
             .build()
         return mangaDetailsRequest(manga).newBuilder()
             .headers(chaptersHeaders)
@@ -109,7 +156,7 @@ class ArgosComics : HttpSource() {
         val segments = getChapterUrl(chapter).toHttpUrl().pathSegments
         val payload = listOf(segments.first(), segments.last()).toJsonRequestBody()
         val pagesHeaders = headers.newBuilder()
-            .set("Next-Action", PAGES_TOKEN)
+            .set("Next-Action", PAGES_ACTION)
             .build()
         return POST(getChapterUrl(chapter), pagesHeaders, payload)
     }
@@ -122,9 +169,9 @@ class ArgosComics : HttpSource() {
     override fun imageUrlParse(response: Response) = ""
 
     companion object {
-        private const val SEARCH_TOKEN = "406369e6483a4fe640a38cebf46ca5ea2385392f8d"
-        private const val CHAPTERS_TOKEN = "6075c7373783e0d2488372dc7fcb9ffe1470bc41d2"
-        private const val DETAILS_TOKEN = "60bd903bddc3d9d07f2b58fe32f0238afd74e492d6"
-        private const val PAGES_TOKEN = "605aecabcce97cec193f09ebe5fe3a9ae46e432ea2"
+        private const val SEARCH_ACTION = "search"
+        private const val CHAPTERS_ACTION = "getAllChapters"
+        private const val DETAILS_ACTION = "getOne"
+        private const val PAGES_ACTION = "getPages"
     }
 }
