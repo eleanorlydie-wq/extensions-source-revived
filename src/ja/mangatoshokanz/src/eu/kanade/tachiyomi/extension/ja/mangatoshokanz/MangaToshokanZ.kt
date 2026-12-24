@@ -1,7 +1,6 @@
 package eu.kanade.tachiyomi.extension.ja.mangatoshokanz
 
 import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.MangasPage
@@ -10,14 +9,11 @@ import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.util.asJsoup
-import okhttp3.FormBody
-import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Interceptor
 import okhttp3.Request
 import okhttp3.Response
-import java.lang.StringBuilder
-import java.security.KeyPair
+import rx.Observable
 
 class MangaToshokanZ : HttpSource() {
     override val lang = "ja"
@@ -32,14 +28,6 @@ class MangaToshokanZ : HttpSource() {
     override fun headersBuilder() = super.headersBuilder()
         // author/illustrator name might just show blank if language not set to japan
         .add("cookie", "_LANG_=ja")
-
-    private val keys: KeyPair by lazy {
-        getKeys()
-    }
-
-    private val serial by lazy {
-        fetchSerial()
-    }
 
     private var isR18 = false
 
@@ -65,7 +53,7 @@ class MangaToshokanZ : HttpSource() {
     override fun popularMangaRequest(page: Int) = GET("$baseUrl/ranking/views", headers)
 
     override fun popularMangaParse(response: Response): MangasPage {
-        val mangas = response.toMangas(".itemList")
+        val mangas = response.toMangas(".itemList > li, .rankingListThum > li")
         return MangasPage(mangas, false)
     }
 
@@ -85,7 +73,7 @@ class MangaToshokanZ : HttpSource() {
     }
 
     override fun latestUpdatesParse(response: Response): MangasPage {
-        val mangas = response.toMangas("body")
+        val mangas = response.toMangas("body > li")
         return MangasPage(mangas, mangas.size == 50)
     }
 
@@ -123,16 +111,14 @@ class MangaToshokanZ : HttpSource() {
 
     override fun searchMangaParse(response: Response) = latestUpdatesParse(response)
 
-    private fun Response.toMangas(selector: String): List<SManga> = asJsoup().selectFirst(selector)!!.children().filter { child ->
-        child.`is`("li")
-    }.filterNot { li ->
+    // the website has a desktop and a mobile layout, it picks one from the user agent
+    private fun Response.toMangas(selector: String): List<SManga> = asJsoup().select(selector).filterNot { li ->
         // discard manga that in the middle of asking for license progress, it can't be read
         li.selectFirst(".iconConsent") != null
     }.map { li ->
         SManga.create().apply {
-            val a = li.selectFirst("h4 > a")!!
-            url = a.attr("href").substringAfterLast("/")
-            title = a.text()
+            url = li.selectFirst("a[href*=/detail/]")!!.attr("href").substringAfterLast("/")
+            title = li.selectFirst("h4 > a, h2, span.trim")!!.text()
 
             thumbnail_url = li.selectFirst("a > img")!!.attr("data-src").ifBlank {
                 li.selectFirst("a > img")!!.attr("src")
@@ -172,7 +158,7 @@ class MangaToshokanZ : HttpSource() {
         val document = response.asJsoup()
 
         return SManga.create().apply {
-            document.select(".detailAuthor > li").forEach { li ->
+            document.select(".detailAuthor > li, .bookinfoDetailAuthor:has(a)").forEach { li ->
                 when {
                     li.ownText().contains("者") || li.ownText().contains("原作") -> {
                         if (author.isNullOrEmpty()) {
@@ -191,8 +177,8 @@ class MangaToshokanZ : HttpSource() {
                     }
                 }
             }
-            description = document.selectFirst(".wordbreak")?.text()
-            genre = document.select(".inductionTags a").joinToString { it.text() }
+            description = document.selectFirst(".wordbreak, .arrow_box")?.text()
+            genre = document.select(".inductionTags a, #tags li.tag a").joinToString { it.text() }
             status = when {
                 document.selectFirst("p.iconContinues") != null -> SManga.ONGOING
                 document.selectFirst("p.iconEnd") != null -> SManga.COMPLETED
@@ -232,89 +218,17 @@ class MangaToshokanZ : HttpSource() {
             SChapter.create().apply {
                 name = li.selectFirst(".title")!!.text()
                 url = li.selectFirst("a")!!.attr("href").substringAfterLast("/")
-                chapter_number = i.toFloat()
+                chapter_number = i + 1f
                 date_upload = 0
             }
         }.reversed()
     }
 
-    override fun pageListRequest(chapter: SChapter): Request {
-        val ticket = getTicket(chapter.url)
-        val pem = keys.public.toPem()
+    override fun getChapterUrl(chapter: SChapter): String = "https://vw.mangaz.com/virgo/view/${chapter.url}"
 
-        val url = virgoBuilder()
-            .addPathSegment("docx")
-            .addPathSegment(chapter.url.plus(".json"))
-            .build()
+    override fun fetchPageList(chapter: SChapter): Observable<List<Page>> = Observable.error(Exception("このマンガは公式ビューアでのみ読めます。WebViewで開いてください。"))
 
-        val header = headers.newBuilder()
-            .add("X-Requested-With", "XMLHttpRequest")
-            .add("Cookie", "virgo!__ticket=$ticket")
-            .build()
-
-        val body = FormBody.Builder()
-            .add("__serial", serial)
-            .add("__ticket", ticket)
-            .add("pub", pem)
-            .build()
-
-        return POST(url.toString(), header, body)
-    }
-
-    private fun getTicket(chapterId: String): String {
-        val ticketUrl = virgoBuilder()
-            .addPathSegments("view")
-            .addPathSegment(chapterId)
-            .build()
-
-        val ticketRequest = Request.Builder()
-            .url(ticketUrl)
-            .headers(headers)
-            .head()
-            .build()
-
-        try {
-            client.newCall(ticketRequest).execute().close()
-        } catch (_: Exception) {
-            throw Exception("Fail to retrieve ticket")
-        }
-
-        return client.cookieJar.loadForRequest(ticketUrl).find { cookie ->
-            cookie.name == "virgo!__ticket"
-        }?.value ?: throw Exception("Fail to retrieve ticket from cookie")
-    }
-
-    private fun fetchSerial(): String {
-        val url = virgoBuilder()
-            .addPathSegment("app.js")
-            .build()
-
-        val response = try {
-            client.newCall(GET(url, headers)).execute()
-        } catch (_: Exception) {
-            throw Exception("Fail to retrieve serial")
-        }
-
-        val appJsString = response.body.string()
-        return appJsString.substringAfter("__serial = \"").substringBefore("\";")
-    }
-
-    private fun virgoBuilder(): HttpUrl.Builder = baseUrl.toHttpUrl().newBuilder()
-        .host("vw.mangaz.com")
-        .addPathSegment("virgo")
-
-    override fun pageListParse(response: Response): List<Page> {
-        val decrypted = response.decryptPages(keys.private)
-
-        return decrypted.images.mapIndexed { i, image ->
-            val imageUrl = StringBuilder(decrypted.location.base)
-                .append(decrypted.location.st)
-                .append(image.file.substringBefore("."))
-                .append(".jpg")
-
-            Page(i, imageUrl = imageUrl.toString())
-        }
-    }
+    override fun pageListParse(response: Response): List<Page> = throw UnsupportedOperationException()
 
     override fun imageUrlParse(response: Response): String = throw UnsupportedOperationException()
 
