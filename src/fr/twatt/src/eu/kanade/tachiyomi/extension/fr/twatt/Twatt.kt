@@ -54,7 +54,7 @@ class Twatt : HttpSource() {
     // =============================== Search ===============================
 
     override fun fetchSearchManga(page: Int, query: String, filters: FilterList): Observable<MangasPage> = fetchPopularManga(page).map { mangasPage ->
-        val filtered = mangasPage.mangas.filter { it.title.contains(query, ignoreCase = true) }
+        val filtered = mangasPage.mangas.filter { it.title.contains(query.trim(), ignoreCase = true) }
         MangasPage(filtered, false)
     }
 
@@ -83,8 +83,8 @@ class Twatt : HttpSource() {
             SChapter.create().apply {
                 url = "/chapitre/${entry.id}"
                 name = entry.title?.ifBlank { null }
-                    ?: "Chapitre ${entry.number}"
-                chapter_number = entry.number.toFloat()
+                    ?: "Chapitre ${entry.number.toString().removeSuffix(".0")}"
+                chapter_number = entry.number
                 date_upload = DATE_FORMAT.tryParse(entry.releasedAt)
             }
         }
@@ -96,6 +96,9 @@ class Twatt : HttpSource() {
 
     override fun pageListParse(response: Response): List<Page> {
         val images = response.parseAs<ChapterResponse>().chapter.images
+        if (images.isEmpty()) {
+            throw Exception("Aucune image dans ce chapitre. Les romans (texte) ne sont pas pris en charge.")
+        }
         return images.mapIndexed { i, path ->
             Page(i, imageUrl = resolvePath(path, baseUrl))
         }

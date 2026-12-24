@@ -53,7 +53,7 @@ class Team(
 @Serializable
 class ChapterEntry(
     val id: String,
-    val number: Int,
+    val number: Float,
     val title: String? = null,
     val accessType: String? = null,
     val releasedAt: String? = null,
