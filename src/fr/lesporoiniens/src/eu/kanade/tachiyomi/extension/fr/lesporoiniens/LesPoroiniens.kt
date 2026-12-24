@@ -1,170 +1,170 @@
 package eu.kanade.tachiyomi.extension.fr.lesporoiniens
 
-import eu.kanade.tachiyomi.multisrc.scanr.ConfigResponse
-import eu.kanade.tachiyomi.multisrc.scanr.PageData
-import eu.kanade.tachiyomi.multisrc.scanr.ScanR
-import eu.kanade.tachiyomi.multisrc.scanr.SeriesData
-import eu.kanade.tachiyomi.multisrc.scanr.toSManga
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.source.model.Filter
+import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.MangasPage
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.util.asJsoup
-import keiyoushi.utils.jsonInstance
+import eu.kanade.tachiyomi.source.online.HttpSource
+import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.JsonObject
-import okhttp3.OkHttpClient
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Request
 import okhttp3.Response
-import okhttp3.ResponseBody.Companion.toResponseBody
-import org.jsoup.Jsoup
+import java.util.concurrent.ConcurrentHashMap
 
-class LesPoroiniens :
-    ScanR(
-        name = "Les Poroiniens",
-        baseUrl = "https://lesporoiniens.org",
-        lang = "fr",
-    ) {
+class LesPoroiniens : HttpSource() {
 
-    override val client: OkHttpClient = super.client.newBuilder()
-        .addInterceptor { chain ->
-            val response = chain.proceed(chain.request())
-            if (response.code == 403 && response.request.url.encodedPath.startsWith("/data/series/")) {
-                val bodyString = response.peekBody(1024 * 1024).string()
-                if (bodyString.contains("Accès refusé", true) || bodyString.contains("Erreur 404", true)) {
-                    response.close()
-                    return@addInterceptor response.newBuilder()
-                        .code(404)
-                        .message("Not Found")
-                        .build()
-                }
-            }
-            response
-        }
-        .build()
+    override val name = "Les Poroiniens"
 
-    override fun searchMangaParse(response: Response): MangasPage {
-        val config = response.parseAs<ConfigResponse>()
-        val mangaList = mutableListOf<SManga>()
-        val searchQuery = response.request.url.fragment ?: ""
+    override val baseUrl = "https://lesporoiniens.org"
 
-        for (fileName in config.localSeriesFiles) {
-            try {
-                val seriesResponse = client.newCall(
-                    GET("$baseUrl/data/series/$fileName", headers),
-                ).execute()
-                if (!seriesResponse.isSuccessful) {
-                    seriesResponse.close()
-                    continue
-                }
-                val seriesData = transformChaptersJson(seriesResponse.body.string())
-                    .parseAs<SeriesData>()
+    override val lang = "fr"
 
-                if (searchQuery.isBlank() || seriesData.title.contains(searchQuery, ignoreCase = true)) {
-                    mangaList.add(seriesData.toSManga(slugSeparator = "-"))
-                }
-            } catch (_: Exception) {
-                continue
-            }
-        }
+    override val supportsLatest = true
 
-        return MangasPage(mangaList, false)
+    private val apiUrl = "https://api.lesporoiniens.org"
+
+    // Slug made from the title (used in the saved addresses) to the slug of the site
+    private val siteSlugs = ConcurrentHashMap<String, String>()
+
+    override fun headersBuilder() = super.headersBuilder()
+        .add("Referer", "$baseUrl/")
+
+    // Popular
+    override fun popularMangaRequest(page: Int): Request = worksRequest(page, "popular")
+
+    override fun popularMangaParse(response: Response): MangasPage {
+        val works = response.parseWorks()
+        return MangasPage(works.items.map { it.toSManga() }, works.hasNextPage)
     }
 
-    override fun mangaDetailsParse(response: Response): SManga = super.mangaDetailsParse(transformSeriesDataResponse(response))
+    // Latest
+    override fun latestUpdatesRequest(page: Int): Request = worksRequest(page, "latest")
 
-    override fun chapterListParse(response: Response): List<SChapter> = super.chapterListParse(transformSeriesDataResponse(response))
+    override fun latestUpdatesParse(response: Response): MangasPage = popularMangaParse(response)
 
-    override fun pageListParse(response: Response): List<Page> {
-        val document = response.asJsoup()
-        val chapterNumber = response.request.url.pathSegments.last { it.isNotEmpty() }
-        val jsonData = document.selectFirst("#reader-data-placeholder")!!.html()
+    // Search
+    override fun searchMangaRequest(page: Int, query: String, filters: FilterList): Request = worksRequest(
+        page,
+        filters.firstInstanceOrNull<SortFilter>()?.selected ?: "latest",
+        query.trim(),
+        filters.firstInstanceOrNull<StatusFilter>()?.selected.orEmpty(),
+    )
 
-        val readerData = jsonData.parseAs<LocalReaderData>()
-        val chapterData = readerData.series.chapters?.get(chapterNumber)
-            ?: throw NoSuchElementException("Chapter data not found for chapter $chapterNumber")
+    override fun searchMangaParse(response: Response): MangasPage = popularMangaParse(response)
 
-        val chapterUrl = chapterData.groups?.values?.firstOrNull()
-            ?: throw NoSuchElementException("Chapter URL not found for chapter $chapterNumber")
+    private fun worksRequest(page: Int, sort: String, query: String = "", status: String = ""): Request {
+        val url = "$apiUrl/works".toHttpUrl().newBuilder().apply {
+            addQueryParameter("type", "manga")
+            addQueryParameter("sort", sort)
+            addQueryParameter("page", page.toString())
+            if (query.isNotEmpty()) addQueryParameter("q", query)
+            if (status.isNotEmpty()) addQueryParameter("status", status)
+        }.build()
+        return GET(url, headers)
+    }
 
-        if (chapterUrl.contains("imgchest")) {
-            val chapterId = chapterUrl.substringAfterLast("/")
-            val pagesResponse = client.newCall(
-                GET("$baseUrl/api/imgchest-chapter-pages?id=$chapterId", headers),
-            ).execute()
-            val pages = pagesResponse.parseAs<List<PageData>>()
-            return pages.mapIndexed { index, pageData ->
-                Page(index, imageUrl = pageData.link)
+    private fun Response.parseWorks(): WorksDto = parseAs<WorksDto>().also { works ->
+        works.items.forEach { siteSlugs[toSlug(it.title)] = it.slug }
+    }
+
+    // Details
+    override fun getMangaUrl(manga: SManga): String = "$baseUrl/oeuvres/${knownSlug(manga.url.savedSlug())}"
+
+    override fun mangaDetailsRequest(manga: SManga): Request = GET("$apiUrl/works/${findSlug(manga.url.savedSlug())}", headers)
+
+    override fun mangaDetailsParse(response: Response): SManga = response.parseAs<WorkDto>().toSManga()
+
+    // Chapters
+    override fun chapterListRequest(manga: SManga): Request {
+        val savedSlug = manga.url.savedSlug()
+        return GET("$apiUrl/works/${findSlug(savedSlug)}/chapters?order=asc#$savedSlug", headers)
+    }
+
+    override fun chapterListParse(response: Response): List<SChapter> {
+        val savedSlug = response.request.url.fragment!!
+        val groups = response.parseAs<ChapterGroupsDto>().groups
+        val isOneShot = groups.sumOf { it.chapters.size } == 1
+
+        val chapters = groups
+            .flatMap { group ->
+                group.chapters
+                    .filterNot { it.locked }
+                    .map { it.toSChapter(savedSlug, group.volume, isOneShot) }
             }
+
+        if (chapters.isEmpty() && groups.any { it.chapters.isNotEmpty() }) {
+            throw Exception("Tous les chapitres sont verrouillés sur le site")
+        }
+
+        return chapters.sortedByDescending { it.chapter_number }
+    }
+
+    // Pages
+    override fun getChapterUrl(chapter: SChapter): String {
+        val slug = knownSlug(chapter.url.savedSlug())
+        return "$baseUrl/oeuvres/$slug/chapitre/${chapter.url.trim('/').substringAfter('/')}"
+    }
+
+    override fun pageListRequest(chapter: SChapter): Request {
+        val number = chapter.url.trim('/').substringAfter('/')
+        val url = if (number.startsWith(CHAPTER_ID_PREFIX)) {
+            "$apiUrl/chapters/${number.removePrefix(CHAPTER_ID_PREFIX)}"
         } else {
-            val pagesResponse = client.newCall(GET("$baseUrl$chapterUrl", headers)).execute()
-            val images = pagesResponse.parseAs<List<String>>()
-            return images.mapIndexed { index, imageUrl ->
-                Page(index, imageUrl = imageUrl)
-            }
+            "$apiUrl/works/${findSlug(chapter.url.savedSlug())}/chapters/$number"
         }
+        return GET(url, headers)
     }
 
-    private fun transformSeriesDataResponse(response: Response): Response {
-        val contentType = response.body.contentType()
-        val body = response.body.string()
-        val document = Jsoup.parse(body, response.request.url.toString())
-        val element = document.selectFirst("#series-data-placeholder")
+    override fun pageListParse(response: Response): List<Page> = response.parseAs<PagesDto>().pages
+        .mapIndexed { index, imageUrl -> Page(index, imageUrl = imageUrl) }
 
-        if (element != null) {
-            val original = element.html()
-            val transformed = transformChaptersJson(original)
-            if (transformed != original) {
-                element.html(transformed)
-                return response.newBuilder()
-                    .body(document.outerHtml().toResponseBody(contentType))
-                    .build()
-            }
+    override fun imageUrlParse(response: Response): String = throw UnsupportedOperationException()
+
+    private fun String.savedSlug() = trim('/').substringBefore('/')
+
+    private fun knownSlug(savedSlug: String) = siteSlugs[savedSlug] ?: savedSlug.replace('-', '_')
+
+    // The slug of the site cannot always be guessed from the title, so it is looked up in the catalogue
+    private fun findSlug(savedSlug: String): String {
+        var page = 1
+        while (!siteSlugs.containsKey(savedSlug)) {
+            val works = client.newCall(popularMangaRequest(page++)).execute().parseWorks()
+            if (!works.hasNextPage) break
         }
-
-        return response.newBuilder()
-            .body(body.toResponseBody(contentType))
-            .build()
+        return siteSlugs.getOrPut(savedSlug) { savedSlug.replace('-', '_') }
     }
 
-    private fun transformChaptersJson(jsonString: String): String {
-        val element = try {
-            jsonInstance.parseToJsonElement(jsonString)
-        } catch (_: Exception) {
-            return jsonString
-        }
+    // Filters
+    override fun getFilterList() = FilterList(SortFilter(), StatusFilter())
 
-        if (element !is JsonObject) return jsonString
-
-        val mutableMap = element.toMutableMap()
-        var changed = false
-
-        val chapters = element["chapters"]
-        if (chapters is JsonArray) {
-            val chaptersMap = JsonObject(
-                chapters.mapIndexed { index, item ->
-                    (index + 1).toString() to item
-                }.toMap(),
-            )
-            mutableMap["chapters"] = chaptersMap
-            changed = true
-        }
-
-        // The API omits "cover_low"/"cover_hq" entirely for every series
-        // (only "cover" is sent), but SeriesData declares them as
-        // non-defaulted fields, causing MissingFieldException. Backfill
-        // them with null so parsing succeeds.
-        if ("cover_low" !in mutableMap) {
-            mutableMap["cover_low"] = JsonNull
-            changed = true
-        }
-        if ("cover_hq" !in mutableMap) {
-            mutableMap["cover_hq"] = JsonNull
-            changed = true
-        }
-
-        return if (changed) JsonObject(mutableMap).toString() else jsonString
+    private open class SelectFilter(name: String, private val options: List<Pair<String, String>>) : Filter.Select<String>(name, options.map { it.first }.toTypedArray()) {
+        val selected get() = options[state].second
     }
+
+    private class SortFilter :
+        SelectFilter(
+            "Trier par",
+            listOf(
+                "Dernières sorties" to "latest",
+                "Populaires" to "popular",
+                "Cette semaine" to "weekly",
+                "Mieux notées" to "rating",
+                "Titre" to "title",
+            ),
+        )
+
+    private class StatusFilter :
+        SelectFilter(
+            "Statut",
+            listOf(
+                "Tous les statuts" to "",
+                "En cours" to "en_cours",
+                "En pause" to "en_pause",
+                "Terminé" to "termine",
+            ),
+        )
 }
