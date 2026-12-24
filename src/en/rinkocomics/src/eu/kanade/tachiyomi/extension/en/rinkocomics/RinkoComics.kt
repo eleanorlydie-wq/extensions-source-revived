@@ -47,25 +47,14 @@ class RinkoComics :
     override fun headersBuilder() = super.headersBuilder()
         .add("Referer", "$baseUrl/")
 
-    override fun popularMangaRequest(page: Int): Request = GET(baseUrl, headers)
+    override fun popularMangaRequest(page: Int): Request = GET(
+        comicsUrl(page)
+            .addQueryParameter(SORT_PARAM, "views")
+            .build(),
+        headers,
+    )
 
-    override fun popularMangaParse(response: Response): MangasPage {
-        val document = response.asJsoup()
-
-        val entries = document.select(".comics-flex-pinned a.pinned-comic-card").mapNotNull { card ->
-            val url = card.attr("abs:href").trim()
-            if (url.isBlank()) return@mapNotNull null
-            val title = card.selectFirst(".pinned-comic-title")?.text()?.trim() ?: return@mapNotNull null
-
-            SManga.create().apply {
-                setUrlWithoutDomain(url)
-                this.title = title
-                thumbnail_url = card.selectFirst(".comic-thumbnail img")?.let { imageFromElement(it) }
-            }
-        }
-
-        return MangasPage(entries, false)
-    }
+    override fun popularMangaParse(response: Response): MangasPage = parseComicsPage(response)
 
     override fun latestUpdatesRequest(page: Int): Request = GET(
         comicsUrl(page)
@@ -78,10 +67,9 @@ class RinkoComics :
 
     override fun searchMangaRequest(page: Int, query: String, filters: FilterList): Request {
         val url = comicsUrl(page)
-            .addQueryParameter("post_type", "comic")
 
         if (query.isNotBlank()) {
-            url.addQueryParameter("s", query)
+            url.addQueryParameter("q", query)
         }
 
         filters.forEach { filter ->
@@ -108,29 +96,22 @@ class RinkoComics :
 
     private fun parseMangaDetails(document: Document): SManga = SManga.create().apply {
         title = requireField(
-            document.selectFirst(".comic-info-upper h1")?.text()
-                ?: document.selectFirst("h1")?.text(),
+            document.selectFirst("main h1")?.text(),
             "title",
         )
 
         thumbnail_url = document.selectFirst("meta[property=og:image]")?.attr("content")
 
-        val authors = document.select(".comic-graph > span")
-            .map { it.text() }
-            .filter { it.isNotBlank() && it != "•" }
-            .distinct()
-
-        author = authors.firstOrNull()
-        artist = authors.getOrNull(1)
-
         status = parseStatus(
-            document.selectFirst(".comic-status span:last-child")?.text(),
+            document.selectFirst("main dt:containsOwn(Status) + dd")?.text(),
         )
 
-        genre = document.select(".comic-genres .genres .genre")
-            .joinToString { it.text() }
+        genre = document.select("main dt:containsOwn(Type) + dd, main a[href*=/comics_genres/]")
+            .map { it.text() }
+            .distinct()
+            .joinToString()
 
-        description = document.selectFirst(".comic-synopsis")?.text()?.trim()
+        description = document.selectFirst("#cwSynopsis")?.text()?.trim()
 
         initialized = true
     }
@@ -150,22 +131,20 @@ class RinkoComics :
 
         addAll(parseChapterElements(document.select(CHAPTER_SELECTOR), hideLocked))
 
-        val loadMoreBtn = document.selectFirst("#loadMoreChaptersBtn")
+        val loadMoreBtn = document.selectFirst("#cwMoreChapters")
         val comicId = loadMoreBtn?.attr("data-comic-id").orEmpty()
         val nonce = extractNonce(document).orEmpty()
         var offset = loadMoreBtn?.attr("data-offset")?.toIntOrNull() ?: 0
-        if (offset <= 0) {
-            offset = chapters.size
-        } else if (chapters.isNotEmpty() && offset > chapters.size) {
-            offset = chapters.size
-        }
 
-        if (comicId.isNotBlank() && nonce.isNotBlank()) {
+        if (comicId.isNotBlank() && nonce.isNotBlank() && offset > 0) {
+            val seen = HashSet<String>()
             while (true) {
-                val items = fetchMoreChapters(comicId, offset, nonce, hideLocked)
-                if (items.isEmpty()) break
-                addAll(items)
-                offset += CHAPTERS_PER_PAGE
+                val elements = fetchMoreChapters(comicId, offset, nonce)
+                // Hidden chapters count too, only a page that was already loaded ends the list
+                if (elements.count { seen.add(it.outerHtml()) } == 0) break
+                addAll(parseChapterElements(elements, hideLocked))
+                if (elements.size < CHAPTERS_PER_PAGE) break
+                offset += elements.size
             }
         }
 
@@ -181,6 +160,9 @@ class RinkoComics :
         }
 
         if (pages.isEmpty()) {
+            if (document.selectFirst("script#cwPages") != null) {
+                throw Exception("This chapter only opens in the website's own reader. Read it in WebView.")
+            }
             throw Exception("Chapter is locked or unavailable.")
         }
 
@@ -235,47 +217,46 @@ class RinkoComics :
             genresList = parseGenres(document)
         }
 
-        val entries = document.select("article.ac-card").mapNotNull { card ->
-            val url = card.selectFirst(".ac-title a")?.attr("abs:href")?.trim().orEmpty()
+        val entries = document.select("#cwBrowse ul > li > a").mapNotNull { card ->
+            val url = card.attr("abs:href").trim()
             if (url.isBlank()) return@mapNotNull null
-            val title = requireField(card.selectFirst(".ac-title a")?.text(), "title")
+            val title = requireField(card.selectFirst("> span:nth-of-type(2)")?.text(), "title")
 
             SManga.create().apply {
                 setUrlWithoutDomain(url)
                 this.title = title
-                thumbnail_url = card.selectFirst(".ac-thumb img")?.let { imageFromElement(it) }
+                thumbnail_url = card.selectFirst("img")?.let { imageFromElement(it) }
             }
         }
 
-        val hasNextPage = document.selectFirst(".ac-pagination a.next") != null
+        val hasNextPage = document.selectFirst("nav[aria-label=Pages] a.next") != null
 
         return MangasPage(entries, hasNextPage)
     }
 
-    private fun parseGenres(document: Document): List<Genre> = document.select(".ac-filter-group.ac-genre input[name='genres[]']")
+    private fun parseGenres(document: Document): List<Genre> = document.select("#cwBrowse label > input[name='genres[]']")
         .mapNotNull { input ->
             val slug = input.attr("value").trim()
-            val name = input.parent()?.selectFirst(".ac-option-text")?.text()?.trim().orEmpty()
+            val name = input.parent()?.text()?.trim().orEmpty()
             if (slug.isBlank() || name.isBlank()) null else Genre(name, slug)
         }
 
     private fun parseChapterElements(elements: List<Element>, hideLocked: Boolean): List<SChapter> {
         return elements.mapNotNull { element ->
             val permalink = element.attr("data-permalink").trim()
-            val href = element.selectFirst("a")?.attr("abs:href").orEmpty()
-            val url = permalink.ifBlank { href }
-            if (url.isBlank()) return@mapNotNull null
+            val url = permalink.ifBlank { element.attr("href") }
+            if (url.isBlank() || url == "#") return@mapNotNull null
 
-            val name = element.selectFirst(".chapter-number")?.text()
+            val name = element.selectFirst("> span > span:first-child")?.text()
                 ?: element.attr("data-title")
-            val dateText = element.selectFirst(".chapter-date")?.text()
+            val dateText = element.selectFirst("> span > span:nth-child(2)")?.text()
             val locked = isLocked(element)
 
             if (locked && hideLocked) return@mapNotNull null
 
             SChapter.create().apply {
                 setUrlWithoutDomain(url)
-                this.name = name?.trim().orEmpty()
+                this.name = name.trim()
                 date_upload = parseDate(dateText)
 
                 if (locked) {
@@ -289,25 +270,24 @@ class RinkoComics :
     private fun isLocked(element: Element): Boolean {
         val reason = element.attr("data-reason").lowercase(Locale.ROOT)
         if (reason.isNotBlank() && reason != "free") return true
-        if (element.hasClass("locked-chapter")) return true
+        if (element.hasClass("is-locked")) return true
 
-        val href = element.selectFirst("a")?.attr("href").orEmpty()
-        if (href.isBlank() || href == "#") return true
-
-        return element.selectFirst(".chapter_price") != null
+        val href = element.attr("href")
+        return href.isBlank() || href == "#"
     }
 
     private fun fetchMoreChapters(
         comicId: String,
         offset: Int,
         nonce: String,
-        hideLocked: Boolean,
-    ): List<SChapter> {
+    ): List<Element> {
         val formBody = FormBody.Builder()
             .add("action", "load_more_chapters")
             .add("nonce", nonce)
             .add("comic_id", comicId)
             .add("offset", offset.toString())
+            .add("order", "desc")
+            .add("ui", "v2")
             .build()
 
         val xhrHeaders = headers.newBuilder()
@@ -320,8 +300,7 @@ class RinkoComics :
         val html = result.data?.html.orEmpty()
         if (html.isBlank()) return emptyList()
 
-        val doc = Jsoup.parseBodyFragment(html)
-        return parseChapterElements(doc.select(CHAPTER_SELECTOR), hideLocked)
+        return Jsoup.parseBodyFragment(html, baseUrl).select("a.chapter-item")
     }
 
     private fun extractNonce(document: Document): String? {
@@ -332,8 +311,9 @@ class RinkoComics :
     private fun parseStatus(status: String?): Int = when (status?.trim()?.lowercase(Locale.ROOT)) {
         "ongoing" -> SManga.ONGOING
         "completed" -> SManga.COMPLETED
-        "hiatus" -> SManga.UNKNOWN
-        "cancelled", "canceled" -> SManga.CANCELLED
+        "hiatus" -> SManga.ON_HIATUS
+        "season end" -> SManga.ON_HIATUS
+        "cancelled", "canceled", "dropped" -> SManga.CANCELLED
         else -> SManga.UNKNOWN
     }
 
@@ -370,10 +350,10 @@ class RinkoComics :
 
         companion object {
             val OPTIONS = listOf(
-                Pair("Newest First", "newest"),
-                Pair("Oldest First", "oldest"),
+                Pair("Latest update", "updated"),
+                Pair("Most viewed", "views"),
+                Pair("Newest series", "new"),
                 Pair("A-Z", "az"),
-                Pair("Z-A", "za"),
             )
         }
     }
@@ -399,8 +379,8 @@ class RinkoComics :
         private const val SORT_PARAM = "sort"
         private const val LOCK_PREFIX = "🔒 "
         private const val LOCK_SUFFIX = "#lock"
-        private const val CHAPTER_SELECTOR = "li.chapter"
-        private const val CHAPTERS_PER_PAGE = 10
+        private const val CHAPTER_SELECTOR = "#cwChapters a.chapter-item"
+        private const val CHAPTERS_PER_PAGE = 20
         private val NONCE_REGEX = Regex(
             """comicworld_ajax\s*=\s*\{[^}]*"nonce"\s*:\s*"([^"]+)"""",
         )
