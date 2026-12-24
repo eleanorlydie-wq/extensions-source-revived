@@ -1,9 +1,8 @@
 ext {
     extName = 'Komiku.com'
     extClass = '.KomikuCom'
-    themePkg = 'mangathemesia'
     baseUrl = 'https://01.komiku.asia'
-    overrideVersionCode = 2
+    extVersionCode = 35
     isNsfw = false
 }
 
