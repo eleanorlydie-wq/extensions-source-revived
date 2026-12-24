@@ -2,8 +2,8 @@ ext {
     extName = 'Lavinia Fansub'
     extClass = '.LaviniaFansub'
     themePkg = 'madara'
-    baseUrl = 'https://laviniafansub.shop'
-    overrideVersionCode = 6
+    baseUrl = 'https://laviniafansub.my'
+    overrideVersionCode = 7
     isNsfw = true
 }
 
