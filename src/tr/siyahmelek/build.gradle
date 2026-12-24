@@ -2,8 +2,8 @@ ext {
     extName = 'Siyah Melek'
     extClass = '.Siyahmelek'
     themePkg = 'initmanga'
-    baseUrl = 'https://siyahmelek.my'
-    overrideVersionCode = 62
+    baseUrl = 'https://siyahmelek.help'
+    overrideVersionCode = 63
     isNsfw = true
 }
 

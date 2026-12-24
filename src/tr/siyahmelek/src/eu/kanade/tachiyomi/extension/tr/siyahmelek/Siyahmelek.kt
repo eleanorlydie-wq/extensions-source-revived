@@ -5,9 +5,10 @@ import eu.kanade.tachiyomi.multisrc.initmanga.InitManga
 class Siyahmelek :
     InitManga(
         "Siyah Melek",
-        "https://siyahmelek.my",
+        "https://siyahmelek.help",
         "tr",
         latestUrlSlug = "recently-updated",
-        popularUrlSlug = "trending-manga",
+        popularUrlSlug = "manga-ranking",
+        filterUrlSlug = "advanced-filter",
         versionId = 2,
     )
