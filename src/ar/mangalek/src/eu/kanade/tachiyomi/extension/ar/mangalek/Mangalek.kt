@@ -5,17 +5,12 @@ import android.widget.Toast
 import androidx.preference.ListPreference
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.multisrc.madara.Madara
-import eu.kanade.tachiyomi.network.POST
+import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.source.ConfigurableSource
-import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.SManga
+import eu.kanade.tachiyomi.source.model.SChapter
 import keiyoushi.utils.getPreferencesLazy
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.decodeFromString
-import okhttp3.FormBody
 import okhttp3.Request
-import okhttp3.Response
+import org.jsoup.nodes.Element
 import java.text.ParseException
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -29,14 +24,14 @@ private const val SUMMARY_CUSTOM = "الرابط المخصص نشط. قم بإ�
 private const val MIRROR_PREF_KEY = "MIRROR"
 private const val MIRROR_PREF_TITLE = "عنوان الوصول لمانجا ليك"
 internal val MIRROR_PREF_ENTRY_VALUES = arrayOf(
-    "https://mangalik.net",
-    "https://lekmanga.net",
+    "https://mangaleknet.com",
     "https://lekmanga.online",
     "https://like-manga.net",
     "https://lekmanga.site",
     "https://manga-leko.site",
 )
 private val MIRROR_PREF_DEFAULT_VALUE = MIRROR_PREF_ENTRY_VALUES[0]
+private const val OLD_BASE_URL = "https://mangalik.net"
 private const val RESTART_TACHIYOMI = ".لتطبيق الإعدادات الجديدة أعد تشغيل التطبيق"
 
 class Mangalek :
@@ -51,6 +46,9 @@ class Mangalek :
     override val fetchGenres = false
     override val useLoadMoreRequest = LoadMoreStrategy.Always
     override val chapterUrlSuffix = ""
+
+    // Some entries have no chapter type on this site and would be hidden
+    override val filterNonMangaItems = false
 
     override val baseUrl by lazy {
         when {
@@ -134,43 +132,14 @@ class Mangalek :
         }
     }
 
-    override fun searchMangaRequest(page: Int, query: String, filters: FilterList): Request = POST(
-        "$baseUrl/wp-admin/admin-ajax.php",
-        headers,
-        FormBody.Builder()
-            .add("action", "wp-manga-search-manga")
-            .add("title", query)
-            .build(),
-    )
+    // Chapters are stored with the full address, keep the old domain in it so read marks survive the move
+    override fun chapterFromElement(element: Element): SChapter = super.chapterFromElement(element).apply {
+        url = url.replaceFirst(MIRROR_PREF_DEFAULT_VALUE, OLD_BASE_URL)
+    }
 
-    private inline fun <reified T> Response.parseAs(): T = json.decodeFromString(body.string())
-
-    @Serializable
-    data class SearchResponseDto(
-        val data: List<SearchEntryDto>,
-        val success: Boolean,
-    )
-
-    @Serializable
-    data class SearchEntryDto(
-        val url: String = "",
-        val title: String = "",
-    )
-
-    override fun searchMangaParse(response: Response): MangasPage {
-        val dto = response.parseAs<SearchResponseDto>()
-
-        if (!dto.success) {
-            return MangasPage(emptyList(), false)
-        }
-
-        val manga = dto.data.map {
-            SManga.create().apply {
-                setUrlWithoutDomain(it.url)
-                title = it.title
-            }
-        }
-
-        return MangasPage(manga, false)
+    override fun pageListRequest(chapter: SChapter): Request = if (chapter.url.startsWith(OLD_BASE_URL)) {
+        GET(chapter.url.replaceFirst(OLD_BASE_URL, MIRROR_PREF_DEFAULT_VALUE), headers)
+    } else {
+        super.pageListRequest(chapter)
     }
 }
