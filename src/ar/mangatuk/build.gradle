@@ -1,9 +1,7 @@
 ext {
     extName = 'MangaTuk'
     extClass = '.MangaTuk'
-    themePkg = 'madara'
-    baseUrl = 'https://mangatuk.com'
-    overrideVersionCode = 0
+    extVersionCode = 53
     isNsfw = true
 }
 
