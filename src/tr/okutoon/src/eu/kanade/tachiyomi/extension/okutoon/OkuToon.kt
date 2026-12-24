@@ -13,6 +13,8 @@ import keiyoushi.utils.tryParse
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.Response
+import org.jsoup.nodes.Document
+import org.jsoup.nodes.Element
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -20,7 +22,7 @@ class OkuToon : HttpSource() {
 
     override val name = "OkuToon"
 
-    override val baseUrl = "https://okutoon.com"
+    override val baseUrl = "https://okutoon.net"
 
     override val lang = "tr"
 
@@ -85,25 +87,33 @@ class OkuToon : HttpSource() {
         val document = response.asJsoup()
         return SManga.create().apply {
             title = document.selectFirst(".series-detail-title")!!.text()
-            author = document.selectFirst(".series-detail-author")?.text()?.takeIf { it != "Bilinmiyor" }
+            author = document.getCredit("Yazar")
+            artist = document.getCredit("Çizer")
             description = document.selectFirst("[data-series-description-content]")?.text()
-            genre = document.select(".series-detail-genres .tag").joinToString { it.text() }
-            status = parseStatus(document.selectFirst(".series-detail-meta .badge-completed, .series-detail-meta .badge-ongoing")?.text())
+            genre = document.select(".series-detail-genres a").joinToString { it.text() }
+            status = parseStatus(document.selectFirst(".series-detail-kicker .series-status"))
             thumbnail_url = document.selectFirst(".series-detail-cover img")?.attr("abs:src")
         }
     }
 
-    private fun parseStatus(status: String?) = when (status?.trim()) {
-        "Devam Ediyor" -> SManga.ONGOING
-        "Tamamlandı" -> SManga.COMPLETED
+    private fun Document.getCredit(label: String) = selectFirst(".series-credit:has(.series-credit-label:containsOwn($label))")
+        ?.ownText()
+        ?.takeIf { it != "Bilinmiyor" }
+
+    private fun parseStatus(status: Element?) = when {
+        status == null -> SManga.UNKNOWN
+        status.hasClass("series-status--ongoing") -> SManga.ONGOING
+        status.hasClass("series-status--completed") -> SManga.COMPLETED
+        status.hasClass("series-status--hiatus") -> SManga.ON_HIATUS
         else -> SManga.UNKNOWN
     }
 
     override fun chapterListParse(response: Response): List<SChapter> {
         val document = response.asJsoup()
-        return document.select("a.chapter-item").map { element ->
+        return document.select(".chapter-item").mapNotNull { element ->
+            val link = element.selectFirst("a.chapter-item-link") ?: return@mapNotNull null
             SChapter.create().apply {
-                setUrlWithoutDomain(element.attr("abs:href"))
+                setUrlWithoutDomain(link.attr("abs:href"))
                 name = element.selectFirst(".chapter-title")?.text() ?: element.text()
                 date_upload = dateFormat.tryParse(element.selectFirst(".chapter-date")?.text())
             }
@@ -114,7 +124,7 @@ class OkuToon : HttpSource() {
         val document = response.asJsoup()
         return document.select("#readerPages img.reader-page").mapIndexed { index, img ->
             Page(index, imageUrl = img.attr("abs:src"))
-        }
+        }.ifEmpty { throw Exception("Bu bölümün sayfaları bulunamadı. Lütfen WebView'da kontrol edin.") }
     }
 
     override fun imageUrlParse(response: Response): String = throw UnsupportedOperationException()
