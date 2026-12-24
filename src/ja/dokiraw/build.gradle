@@ -1,9 +1,9 @@
 ext {
     extName = 'Dokiraw'
     extClass = '.Dokiraw'
-    baseUrl = 'https://dokiraw.cloud'
+    baseUrl = 'https://dokiraw.site'
     themePkg = 'liliana'
-    overrideVersionCode = 3
+    overrideVersionCode = 4
     isNsfw = true
 }
 
