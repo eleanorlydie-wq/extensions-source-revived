@@ -4,6 +4,7 @@ import android.content.SharedPreferences
 import android.widget.Toast
 import androidx.preference.EditTextPreference
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.asObservable
 import eu.kanade.tachiyomi.network.asObservableSuccess
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.Filter
@@ -16,8 +17,10 @@ import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.network.rateLimit
 import keiyoushi.utils.getPreferencesLazy
+import keiyoushi.utils.parseAs
 import keiyoushi.utils.tryParse
 import okhttp3.Headers
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -53,7 +56,7 @@ abstract class GroupLe(
                     originalRequest.url.toString().contains("internal/redirect") || response.code == 301
                     )
             ) {
-                if (originalRequest.url.toString().contains("/list?")) {
+                if (originalRequest.url.toString().contains("/api/catalog/")) {
                     throw IOException("Смените домен: Поисковик > Расширения > $name > ⚙\uFE0F")
                 }
                 throw IOException(
@@ -73,35 +76,22 @@ abstract class GroupLe(
     }
 
     // ============================== Popular ==============================
-    override fun popularMangaRequest(page: Int): Request = GET("$baseUrl/list?sortType=rate&offset=${50 * (page - 1)}", headers)
+    override fun popularMangaRequest(page: Int): Request = GET("$baseUrl/api/catalog/search?sortType=RATING&offset=${50 * (page - 1)}", headers)
 
     override fun popularMangaParse(response: Response): MangasPage {
-        val document = response.asJsoup()
+        val result = response.parseAs<CatalogResponse>()
 
-        val mangas = document.select("div.tile").map { element ->
-            SManga.create().apply {
-                thumbnail_url = element.selectFirst("img.lazy")?.let {
-                    it.absUrl("data-original").ifEmpty { it.attr("data-original") }
-                }?.replace("_p.", ".")
-                element.selectFirst("h3 > a")?.let {
-                    setUrlWithoutDomain(it.absUrl("href"))
-                    title = it.attr("title")
-                }
-            }
-        }
-        val hasNextPage = document.selectFirst("a.nextLink") != null
-
-        return MangasPage(mangas, hasNextPage)
+        return MangasPage(result.list.map { it.toSManga() }, result.hasNextPage)
     }
 
     // ============================== Latest ===============================
-    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/list?sortType=updated&offset=${50 * (page - 1)}", headers)
+    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/api/catalog/search?sortType=DATE_UPDATE&offset=${50 * (page - 1)}", headers)
 
     override fun latestUpdatesParse(response: Response): MangasPage = popularMangaParse(response)
 
     // ============================== Search ===============================
     override fun searchMangaRequest(page: Int, query: String, filters: FilterList): Request {
-        val url = "$baseUrl/search/advancedResults?offset=${50 * (page - 1)}".toHttpUrl().newBuilder()
+        val url = "$baseUrl/api/catalog/search?offset=${50 * (page - 1)}".toHttpUrl().newBuilder()
 
         if (query.isNotEmpty()) {
             url.addQueryParameter("q", query)
@@ -109,35 +99,15 @@ abstract class GroupLe(
 
         (if (filters.isEmpty()) getFilterList() else filters).forEach { filter ->
             when (filter) {
-                is GenreList -> filter.state.forEach { genre ->
-                    if (genre.state != Filter.TriState.STATE_IGNORE) {
-                        url.addQueryParameter(genre.id, arrayOf("=", "=in", "=ex")[genre.state])
-                    }
-                }
+                is GenreList -> filter.state.forEach { url.addFilter(it) }
 
-                is CategoryList -> filter.state.forEach { category ->
-                    if (category.state != Filter.TriState.STATE_IGNORE) {
-                        url.addQueryParameter(category.id, arrayOf("=", "=in", "=ex")[category.state])
-                    }
-                }
+                is CategoryList -> filter.state.forEach { url.addFilter(it) }
 
-                is AgeList -> filter.state.forEach { age ->
-                    if (age.state != Filter.TriState.STATE_IGNORE) {
-                        url.addQueryParameter(age.id, arrayOf("=", "=in", "=ex")[age.state])
-                    }
-                }
+                is AgeList -> filter.state.forEach { url.addFilter(it) }
 
-                is MoreList -> filter.state.forEach { more ->
-                    if (more.state != Filter.TriState.STATE_IGNORE) {
-                        url.addQueryParameter(more.id, arrayOf("=", "=in", "=ex")[more.state])
-                    }
-                }
+                is MoreList -> filter.state.forEach { url.addFilter(it) }
 
-                is AdditionalFilterList -> filter.state.forEach { fils ->
-                    if (fils.state != Filter.TriState.STATE_IGNORE) {
-                        url.addQueryParameter(fils.id, arrayOf("=", "=in", "=ex")[fils.state])
-                    }
-                }
+                is AdditionalFilterList -> filter.state.forEach { url.addFilter(it) }
 
                 is OrderBy -> {
                     url.addQueryParameter(
@@ -150,7 +120,29 @@ abstract class GroupLe(
             }
         }
 
-        return GET(url.toString().replace("=%3D", "="), headers)
+        return GET(url.build(), headers)
+    }
+
+    private fun HttpUrl.Builder.addFilter(filter: Genre) {
+        val prefix = when (filter.state) {
+            Filter.TriState.STATE_INCLUDE -> "include"
+            Filter.TriState.STATE_EXCLUDE -> "exclude"
+            else -> return
+        }
+
+        when (filter.id) {
+            "s_ongoing" -> addQueryParameter("${prefix}ProductionStatuses", "PROGRESS")
+
+            "s_completed" -> addQueryParameter("${prefix}ProductionStatuses", "FINISHED")
+
+            "s_translated" -> addQueryParameter("${prefix}TranslationStatuses", "FINISHED")
+
+            else -> if (filter.id.startsWith("el_")) {
+                addQueryParameter("${prefix}ElementIds", filter.id.removePrefix("el_"))
+            } else {
+                addQueryParameter("${prefix}SearchFilter", filter.id.removePrefix("s_").uppercase(Locale.ROOT))
+            }
+        }
     }
 
     override fun searchMangaParse(response: Response): MangasPage = popularMangaParse(response)
@@ -218,12 +210,11 @@ abstract class GroupLe(
         val artistNames = mutableListOf<String>()
         document.select(".cr-main-person-item").forEach { person ->
             val role = person.selectFirst(".cr-main-person-item__role")?.text()?.lowercase(Locale.ROOT).orEmpty()
-            val name = person.selectFirst(".cr-main-person-item__name a, .cr-main-person-item__name")?.text()
+            val names = person.select(".cr-main-person-item__name").map { it.text() }.filter { it.isNotEmpty() }
 
-            if (name.isNullOrBlank()) return@forEach
             when {
-                role.contains("автор") || role.contains("сценар") -> authorNames += name
-                role.contains("худож") || role.contains("иллюст") -> artistNames += name
+                role.contains("автор") || role.contains("сценар") -> authorNames += names
+                role.contains("худож") || role.contains("иллюст") -> artistNames += names
             }
         }
         manga.author = authorNames.distinct().joinToString().takeIf { it.isNotBlank() }
@@ -233,7 +224,7 @@ abstract class GroupLe(
         val age = normalizeAgeRating(
             document.selectFirst(".cr-hero-short-details a[href*=\"/list/limitation/\"]")?.text().orEmpty(),
         )
-        val tags = document.select(".cr-tags .cr-tags__item").mapNotNull { tag ->
+        val tags = document.select(TAGS_SELECTOR).mapNotNull { tag ->
             tag.select("span").last()?.text()?.takeIf { it.isNotEmpty() }
         }
 
@@ -258,7 +249,7 @@ abstract class GroupLe(
             "${ratingToStars(rating)} $rating (голосов: $ratingVotes)\n"
         } ?: ""
 
-        val descriptionText = document.selectFirst(".cr-description__content")?.text().orEmpty()
+        val descriptionText = document.selectFirst("div[itemprop=description].content-reset, .cr-description__content")?.text().orEmpty()
 
         manga.description = ratingSummary + altNames + descriptionText
 
@@ -321,10 +312,15 @@ abstract class GroupLe(
 
         authGuard(document)
 
+        val rows = document.select("tr.item-row:has(td > a):has(td.date:not(.text-info))")
+        if (rows.isEmpty()) {
+            // Titles removed for copyright have no chapters, only a notice
+            document.selectFirst(".cr-tab-content .alert:contains(запрещена)")?.let { throw Exception(it.text()) }
+        }
+
         val chapterSearchParams = getChapterSearchParams(document)
 
-        return document.select("tr.item-row:has(td > a):has(td.date:not(.text-info))")
-            .map { chapterFromElement(it, manga, chapterSearchParams) }
+        return rows.map { chapterFromElement(it, manga, chapterSearchParams) }
     }
 
     protected open fun getChapterSearchParams(document: Document): String {
@@ -362,10 +358,11 @@ abstract class GroupLe(
         return chapter
     }
 
-    protected open fun chapterScanlatorFromElement(chapterLinkElement: Element, chapterRowElement: Element): String {
-        val translatorElement = chapterLinkElement.attr("title")
-        return translatorElement.takeIf { it.isNotBlank() }?.replace("(Переводчик),", "&")?.removeSuffix(" (Переводчик)") ?: ""
-    }
+    protected open fun chapterScanlatorFromElement(chapterLinkElement: Element, chapterRowElement: Element): String = chapterLinkElement.attr("title")
+        .split(TRANSLATOR_ROLE_REGEX)
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .joinToString(" & ")
 
     override fun prepareNewChapter(chapter: SChapter, manga: SManga) {
         when {
@@ -387,6 +384,16 @@ abstract class GroupLe(
     }
 
     // =============================== Pages ===============================
+    override fun fetchPageList(chapter: SChapter): Observable<List<Page>> = client.newCall(pageListRequest(chapter)).asObservable().map { response ->
+        if (!response.isSuccessful) {
+            response.close()
+            // Guests get 404 and placeholder images instead of a chapter that needs an account
+            if (response.code == 404) throw Exception(AUTH_MESSAGE)
+            throw Exception("HTTP error ${response.code}")
+        }
+        pageListParse(response)
+    }
+
     override fun pageListParse(response: Response): List<Page> {
         val document = response.asJsoup()
 
@@ -453,8 +460,13 @@ abstract class GroupLe(
 
     // ============================= Utilities =============================
     private fun authGuard(document: Document) {
-        if (document.select(".user-avatar").isEmpty() && isNeedAuth) {
-            throw Exception("Для просмотра контента необходима авторизация через WebView\uD83C\uDF0E")
+        val isSignedIn = document.selectFirst(".user-avatar") != null ||
+            document.select("script:containsData(current_user_id)").any { it.data().contains(SIGNED_IN_REGEX) }
+        if (isSignedIn) return
+
+        // The site marks each title that is closed to guests
+        if (isNeedAuth || document.selectFirst("script:containsData(viewSettings)")?.data()?.contains(GUEST_BLOCK_REGEX) == true) {
+            throw Exception(AUTH_MESSAGE)
         }
     }
 
@@ -480,6 +492,11 @@ abstract class GroupLe(
         private const val UAGENT_TITLE = "User-Agent(для некоторых стран)"
         private const val UAGENT_DEFAULT = "arora"
         const val PREFIX_SLUG_SEARCH = "slug:"
+        private const val AUTH_MESSAGE = "Для просмотра контента необходима авторизация через WebView\uD83C\uDF0E"
+        private const val TAGS_SELECTOR = ".creation-element-tags__item:not(.creation-element-tags__item--misc), .cr-tags .cr-tags__item"
+        private val SIGNED_IN_REGEX = Regex("""window\.current_user_id\s*=[^=]""")
+        private val GUEST_BLOCK_REGEX = Regex("""'blockedForAnonymous',[^}]*?enabled:\s*true""")
+        private val TRANSLATOR_ROLE_REGEX = Regex("""\s*\(?Переводчик\)?\s*(?:,|$)""")
         private val USER_HASH_REGEX = "user_hash.+'(.+)'".toRegex()
         private val EXTRA_REGEX = Regex("""\s*([0-9]+\sЭкстра)\s*""")
         private val SINGLE_REGEX = Regex("""\s*Сингл\s*""")
