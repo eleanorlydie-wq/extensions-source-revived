@@ -34,7 +34,7 @@ private val GENRE_OPTIONS = arrayOf(
     Pair("Fantasia", "Fantasia"),
     Pair("Mistério", "Mistério"),
     Pair("Isekai", "Isekai"),
-    Pair("Vida Universitária", "Vida Universitária"),
+    Pair("Vida Universitária", "Vida universitária"),
     Pair("Manhwa", "Manhwa"),
     Pair("Pornhwa", "Pornhwa"),
     Pair("Webtoon", "Webtoon"),

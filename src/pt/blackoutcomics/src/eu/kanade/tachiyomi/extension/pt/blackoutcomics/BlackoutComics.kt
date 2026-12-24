@@ -51,11 +51,11 @@ class BlackoutComics : HttpSource() {
 
     override fun popularMangaParse(response: Response): MangasPage {
         val doc = response.asJsoup()
-        val mangas = doc.select(".ranking-grid a.webtoon-card").map { el ->
+        val mangas = doc.select("#rankingContent a[href*=/comics/]").map { el ->
             SManga.create().apply {
                 setUrlWithoutDomain(el.attr("abs:href"))
-                title = el.select(".card-title span").text()
-                thumbnail_url = el.select(".card-thumb img").attr("abs:src")
+                title = el.selectFirst("h2")!!.text()
+                thumbnail_url = el.selectFirst("img")?.attr("abs:src")
             }
         }
         return MangasPage(mangas, false)
@@ -69,7 +69,7 @@ class BlackoutComics : HttpSource() {
         val mangas = doc.select(".webtoon-grid a.webtoon-card").map { el ->
             SManga.create().apply {
                 setUrlWithoutDomain(el.attr("abs:href"))
-                title = el.select(".card-title span").text()
+                title = el.select(".card-title span").text().trim()
                 thumbnail_url = el.select(".card-thumb img").attr("abs:src")
             }
         }
@@ -79,38 +79,27 @@ class BlackoutComics : HttpSource() {
 
     // =============================== Search ===============================
     override fun searchMangaRequest(page: Int, query: String, filters: FilterList): Request {
-        if (query.isNotBlank()) {
-            val url = "$baseUrl/comics".toHttpUrl().newBuilder()
-                .addQueryParameter("src", query)
-                .addQueryParameter("format", "json")
-                .build()
-            return GET(url, headers)
-        }
-
         val url = "$baseUrl/comics".toHttpUrl().newBuilder()
         val status = filters.firstInstanceOrNull<StatusFilter>()?.toUriPart()
         val genre = filters.firstInstanceOrNull<GenreFilter>()?.toUriPart()
 
+        if (query.isNotBlank()) url.addQueryParameter("src", query.trim())
         if (!status.isNullOrEmpty()) url.addQueryParameter("status", status)
         if (!genre.isNullOrEmpty()) url.addQueryParameter("gen", genre)
 
         return GET(url.build(), headers)
     }
 
-    override fun searchMangaParse(response: Response): MangasPage = if (response.request.url.queryParameter("format") == "json") {
-        val searchResponse = response.parseAs<SearchResponse>()
-        val mangas = searchResponse.items.map { it.toSManga(baseUrl) }
-        MangasPage(mangas, false)
-    } else {
+    override fun searchMangaParse(response: Response): MangasPage {
         val doc = response.asJsoup()
         val mangas = doc.select(".webtoon-grid a.webtoon-card").map { el ->
             SManga.create().apply {
                 setUrlWithoutDomain(el.attr("abs:href"))
-                title = el.select(".card-title span").text()
+                title = el.select(".card-title span").text().trim()
                 thumbnail_url = el.select(".card-thumb img").attr("abs:src")
             }
         }
-        MangasPage(mangas, false)
+        return MangasPage(mangas, false)
     }
 
     // =========================== Manga Details ============================
@@ -173,7 +162,11 @@ class BlackoutComics : HttpSource() {
             }
         }
 
-        if (doc.html().contains("showLoginModal()")) {
+        // Without an account a chapter redirects to the login page, and from there to the home page
+        val isLoginRequired = generateSequence(response) { it.priorResponse }
+            .any { it.request.url.encodedPath == "/login" }
+
+        if (isLoginRequired || doc.html().contains("showLoginModal()")) {
             throw Exception(
                 "Necessário fazer login. Abra o site no WebView (ícone de navegador " +
                     "no canto superior direito), faça login com sua conta e tente novamente.",
