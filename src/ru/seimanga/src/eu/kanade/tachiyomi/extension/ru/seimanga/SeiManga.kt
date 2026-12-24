@@ -32,6 +32,7 @@ class SeiManga : GroupLe("SeiManga", "https://1.seimanga.me", "ru") {
         Genre("Онгоинг", "s_ongoing"),
     )
     private fun getMoreList() = listOf(
+        Genre("Анимация", "el_7085"),
         Genre("В цвете", "el_4614"),
         Genre("Веб", "el_1355"),
         Genre("На экранах", "el_6827"),
@@ -40,6 +41,7 @@ class SeiManga : GroupLe("SeiManga", "https://1.seimanga.me", "ru") {
 
     private fun getAgeList() = listOf(
         Genre("NC-17", "el_3969"),
+        Genre("PG-13", "el_7015"),
         Genre("R", "el_3968"),
     )
 
@@ -52,6 +54,7 @@ class SeiManga : GroupLe("SeiManga", "https://1.seimanga.me", "ru") {
         Genre("Манга", "el_6421"),
         Genre("Манхва", "el_1873"),
         Genre("Маньхуа", "el_1875"),
+        Genre("Ранобэ", "el_7151"),
     )
 
     private fun getGenreList() = listOf(
@@ -62,12 +65,16 @@ class SeiManga : GroupLe("SeiManga", "https://1.seimanga.me", "ru") {
         Genre("детектив", "el_1343"),
         Genre("дзёсэй", "el_1349"),
         Genre("драма", "el_1310"),
+        Genre("женщины", "el_7201"),
         Genre("история", "el_1311"),
         Genre("исэкай", "el_6420"),
         Genre("киберпанк", "el_1351"),
         Genre("комедия", "el_1328"),
+        Genre("криминал", "el_7182"),
+        Genre("мужчины", "el_7203"),
         Genre("музыка", "el_6585"),
         Genre("научная фантастика", "el_1325"),
+        Genre("нуар", "el_7163"),
         Genre("пародия", "el_6595"),
         Genre("повседневность", "el_1327"),
         Genre("постапокалиптика", "el_1342"),
