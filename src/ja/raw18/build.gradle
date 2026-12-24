@@ -2,8 +2,8 @@ ext {
     extName = 'Raw18'
     extClass = '.Raw18'
     themePkg = 'wpcomics'
-    baseUrl = 'https://raw18.tax'
-    overrideVersionCode = 5
+    baseUrl = 'https://raw18.moe'
+    overrideVersionCode = 6
     isNsfw = true
 }
 

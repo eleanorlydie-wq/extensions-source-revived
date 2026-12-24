@@ -15,27 +15,27 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 
-class Raw18 : WPComics("Raw18", "https://raw18.tax", "ja", SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSSSS'Z'", Locale.JAPANESE), null) {
+class Raw18 : WPComics("Raw18", "https://raw18.moe", "ja", SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSSSS'Z'", Locale.JAPANESE), null) {
     override val searchPath = "search/manga"
 
     override val genresUrlDelimiter = "="
 
     private val regex = Regex("([0-9]+)(.+)")
 
-    override fun popularMangaSelector() = "div.items article.item"
+    override fun popularMangaSelector() = "div.items .item"
 
-    override fun popularMangaNextPageSelector() = "li:nth-last-child(2) a.page-link"
+    override fun popularMangaNextPageSelector() = "ul.pagination li.active + li a.page-link"
 
     override fun searchMangaSelector() = popularMangaSelector()
 
     override fun mangaDetailsParse(response: Response): SManga = SManga.create().apply {
         val document = response.asJsoup()
         document.selectFirst("article#item-detail").let { info ->
-            author = info?.selectFirst("li.author p.col-xs-8")?.text()
+            author = info?.selectFirst("li.author p.col-xs-8")?.text()?.takeIf { it != "更新中" } // "updating"
             status = info?.selectFirst("li.status p.col-xs-8")?.text().toStatus()
             genre = info?.select("li.kind p.col-xs-8 a")?.joinToString { it.text() }
             description = info?.selectFirst("div.detail-content")?.text()
-            thumbnail_url = imageOrNull(info?.selectFirst("div.col-image img")!!)
+            thumbnail_url = info?.selectFirst("div.col-image img")?.let(::imageOrNull)
         }
     }
 
@@ -72,12 +72,20 @@ class Raw18 : WPComics("Raw18", "https://raw18.tax", "ja", SimpleDateFormat("yyy
         val dayWords = listOf("day", "日")
         val weekWords = listOf("week", "週間")
         val monthWords = listOf("month", "月")
+        val yearWords = listOf("year", "年")
 
         try {
             val (firstMatch, secondMatch) = regex.matchEntire(this!!.substringBefore("前"))!!.destructured
             val trimmedDate = listOf(firstMatch, secondMatch)
             val calendar = Calendar.getInstance()
             when {
+                yearWords.any {
+                    trimmedDate[1].contains(
+                        it,
+                        ignoreCase = true,
+                    )
+                } -> calendar.apply { add(Calendar.YEAR, -trimmedDate[0].toInt()) }
+
                 monthWords.any {
                     trimmedDate[1].contains(
                         it,
