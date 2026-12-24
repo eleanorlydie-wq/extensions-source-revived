@@ -3,7 +3,7 @@ ext {
     extClass = '.AdonisFansub'
     themePkg = 'mangathemesia'
     baseUrl = 'https://manga.adonisfansub.com'
-    overrideVersionCode = 2
+    overrideVersionCode = 3
     isNsfw = false
 }
 
