@@ -9,6 +9,7 @@ on:
       - '!**.md'
       - '!.github/**'
       - '.github/scripts/**'
+      - '.github/publishing/**'
       - '.github/workflows/build_push.yml'
   workflow_dispatch:
     inputs:
@@ -16,12 +17,19 @@ on:
         description: 'Rebuild every extension (ignore incremental change detection)'
         type: boolean
         default: false
+      modules:
+        description: 'Build and publish only these extensions, for example: en.foo, all.bar'
+        type: string
+        default: ''
 
 permissions: {}
 
+# One run at a time over all branches, because they publish to the same repo. A newer run waits
+# for the running one. Without "queue: max" it would also cancel the run that already waits.
 concurrency:
   group: ${{ github.workflow }}
-  cancel-in-progress: true
+  cancel-in-progress: false
+  queue: max
 
 env:
   CI_CHUNK_SIZE: 80
@@ -39,8 +47,8 @@ jobs:
       contents: read
       actions: read
     outputs:
-      matrix: ${{ steps.generate-matrices.outputs.matrix }}
-      delete: ${{ steps.generate-matrices.outputs.delete }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      requested: ${{ steps.plan.outputs.requested }}
     steps:
       - name: Harden runner
         if: runner.os == 'Linux'
@@ -54,20 +62,34 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Checkout published index
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          repository: eleanorlydie-wq/extensions
+          ref: repo
+          path: published
+          sparse-checkout: |
+            /index.min.json
+            /index.v2.min.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
       - name: Get last successful CI commit
-        if: ${{ !inputs.full_rebuild }}
+        if: ${{ !inputs.full_rebuild && !inputs.modules }}
         uses: nrwl/nx-set-shas@afb73a62d26e41464e9254689e1fd6122ee683c1 # v5.0.1
         with:
           fallback-sha: 4b825dc642cb6eb9a060e54bf8d69288fbee4904 # empty tree
 
-      - id: generate-matrices
-        name: Create output matrices
+      # Stops the run when a published extension lost its source folder without a decision in
+      # .github/publishing. The inputs are free text: pass them through env only.
+      - id: plan
+        name: Plan the build
         env:
-          # On a manual full_rebuild, diff against the empty tree so every module is
-          # considered changed; otherwise diff against nx-set-shas' last good commit.
-          BASE_REF: ${{ inputs.full_rebuild && '4b825dc642cb6eb9a060e54bf8d69288fbee4904' || env.NX_BASE }}
-        run: |
-          python ./.github/scripts/generate-build-matrices.py "$BASE_REF" Release
+          MODULES: ${{ inputs.modules }}
+          FULL_REBUILD: ${{ inputs.full_rebuild }}
+          BASE_REF: ${{ env.NX_BASE }}
+          PUBLISHED_DIR: published
+        run: python ./.github/scripts/plan-publish.py
 
   build:
     name: Build extensions (${{ matrix.chunk.number }})
@@ -134,7 +156,8 @@ jobs:
     needs: [prepare, build]
     # Publish when at least the build ran, even with a failed chunk. The run stays red, so
     # nx-set-shas keeps the last green commit and the next push rebuilds what failed.
-    if: "!cancelled() && github.repository == 'eleanorlydie-wq/extensions-source-revived' && needs.prepare.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'failure')"
+    # The build is skipped when there is nothing to build, but a package may still be retired.
+    if: "!cancelled() && github.repository == 'eleanorlydie-wq/extensions-source-revived' && needs.prepare.result == 'success' && needs.build.result != 'cancelled'"
     runs-on: ubuntu-latest
     environment: release
     timeout-minutes: 15
@@ -185,24 +208,11 @@ jobs:
 
       - name: Merge and deploy repo
         env:
-          DELETE: ${{ needs.prepare.outputs.delete }}
+          REQUESTED: ${{ needs.prepare.outputs.requested }}
         run: |
-          # merge-repo.py drops every listed module from the published repo before adding the
-          # new builds. Keep the published copy of a module whose chunk failed: only list it
-          # when it has a new APK or its source was really deleted.
-          DELETE="$(python - <<'EOF'
-          import json, os, sys
-          from pathlib import Path
-          built = {p.name.rsplit("-v", 1)[0].removeprefix("tachiyomi-") for p in Path("main/repo/apk").glob("*.apk")}
-          modules = json.loads(os.environ["DELETE"])
-          kept = [m for m in modules if m in built or not Path("main/src", *m.split(".", 1)).is_dir()]
-          print("Keeping published copy of unbuilt modules:", sorted(set(modules) - set(kept)), file=sys.stderr)
-          print(json.dumps(kept))
-          EOF
-          )"
           cd repo
           # index_pb2.py is generated for protobuf 7.35.0; ValidateProtobufRuntimeVersion
           # requires a same-major runtime >= that. Cap below 8 to avoid a major break.
           pip install "protobuf>=7.35,<8"
-          python ../main/.github/scripts/merge-repo.py "$DELETE"
+          python ../main/.github/scripts/merge-repo.py
           ../main/.github/scripts/commit-repo.sh

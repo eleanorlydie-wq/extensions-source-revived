@@ -10,6 +10,7 @@ if [ -n "$(git status --porcelain)" ]; then
     git push
 
     curl https://purge.jsdelivr.net/gh/eleanorlydie-wq/extensions@repo/index.min.json
+    curl https://purge.jsdelivr.net/gh/eleanorlydie-wq/extensions@repo/index.v2.min.json
 else
     echo "No changes to commit"
 fi
