@@ -19,7 +19,12 @@ import keiyoushi.utils.graphQLPost
 import keiyoushi.utils.parseGraphQLAs
 import okhttp3.Request
 import okhttp3.Response
+import rx.Observable
 import java.io.IOException
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
 class Sokuyomi :
     HttpSource(),
@@ -38,6 +43,15 @@ class Sokuyomi :
     private var tokenExpiration: Long = 0L
     private var loginFailed = false
 
+    // The API answers 426 to clients that do not send the date of a current site version
+    override fun headersBuilder() = super.headersBuilder()
+        .add(
+            "Client-Version",
+            SimpleDateFormat("yyyyMMdd", Locale.ROOT).apply {
+                timeZone = TimeZone.getTimeZone("Asia/Tokyo")
+            }.format(Date()),
+        )
+
     override val client = network.client.newBuilder()
         .addInterceptor(GraphQLErrorInterceptor())
         .addInterceptor(ImageInterceptor())
@@ -54,7 +68,8 @@ class Sokuyomi :
                 }
             }.build()
             val response = it.proceed(newRequest)
-            if (response.code == 403) {
+            if (response.code == 403 || response.code == 405) {
+                response.close()
                 throw IOException("This service is only available in Japan.")
             }
             response
@@ -132,21 +147,35 @@ class Sokuyomi :
 
     override fun mangaDetailsParse(response: Response): SManga = response.parseGraphQLAs<DetailsResponse>().getTitle.toSManga(cdnUrl)
 
-    override fun chapterListRequest(manga: SManga): Request = graphQLPost(
+    override fun fetchChapterList(manga: SManga): Observable<List<SChapter>> = Observable.fromCallable {
+        val hideLocked = preferences.getBoolean(HIDE_LOCKED_PREF_KEY, false)
+        buildList {
+            var page = 0
+            do {
+                val response = client.newCall(chapterListRequest(manga, page++)).execute()
+                if (!response.isSuccessful) {
+                    response.close()
+                    throw IOException("HTTP error ${response.code}")
+                }
+                val volumes = response.parseGraphQLAs<ChapterResponse>().listVolume
+                volumes.edges
+                    .filter { !hideLocked || !it.node.isLocked }
+                    .mapTo(this) { it.node.toSChapter() }
+            } while (volumes.pageInfo.hasNextPage())
+        }
+    }
+
+    private fun chapterListRequest(manga: SManga, page: Int): Request = graphQLPost(
         apiUrl,
         headers,
         CHAPTER_LIST_QUERY,
         "ListVolume",
-        ChapterListVariables(manga.url, 1000, 0, "DESC"),
+        ChapterListVariables(manga.url, 100, page, "DESC"),
     )
 
-    override fun chapterListParse(response: Response): List<SChapter> {
-        val hideLocked = preferences.getBoolean(HIDE_LOCKED_PREF_KEY, false)
-        val result = response.parseGraphQLAs<ChapterResponse>()
-        return result.listVolume.edges
-            .filter { !hideLocked || !it.node.isLocked }
-            .map { it.node.toSChapter() }
-    }
+    override fun chapterListRequest(manga: SManga): Request = chapterListRequest(manga, 0)
+
+    override fun chapterListParse(response: Response): List<SChapter> = throw UnsupportedOperationException()
 
     override fun getChapterUrl(chapter: SChapter): String = "$baseUrl/viewer/volume/${chapter.url}/"
 

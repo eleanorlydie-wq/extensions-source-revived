@@ -120,6 +120,10 @@ val CHAPTER_LIST_QUERY = $$"""
             page: {perPage: $perPage, pageNumber: $pageNumber}
             orderBy: {field: VOLUME_NUMBER, sort: $sort}
           ) {
+            pageInfo {
+              totalPage
+              currentPage
+            }
             edges {
               node {
                 ...VolumeFragment

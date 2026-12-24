@@ -107,7 +107,7 @@ class Node(
     fun toSManga(cdnUrl: String) = SManga.create().apply {
         url = slug
         title = name
-        thumbnail_url = "$cdnUrl/${titleCover?.key}"
+        thumbnail_url = titleCover?.key?.let { "$cdnUrl/$it" }
     }
 }
 
@@ -164,8 +164,8 @@ class GetTitle(
             this@GetTitle.genre?.name?.let { add(it) }
             tags?.mapTo(this) { it.name }
         }.joinToString()
-        status = if (isFinished == false) SManga.COMPLETED else SManga.ONGOING
-        thumbnail_url = "$cdnUrl/${titleCover?.originKey}"
+        status = if (isFinished == true) SManga.COMPLETED else SManga.ONGOING
+        thumbnail_url = titleCover?.originKey?.let { "$cdnUrl/$it" }
     }
 }
 
@@ -201,6 +201,7 @@ class ChapterResponse(
 
 @Serializable
 class ListVolume(
+    val pageInfo: PageInfo,
     val edges: List<ChapterEdge>,
 )
 
