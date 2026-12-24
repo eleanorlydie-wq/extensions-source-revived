@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import org.jsoup.Jsoup
 import java.text.SimpleDateFormat
 import java.util.Locale
+import java.util.TimeZone
 
 @Serializable
 class SearchResponse(
@@ -59,7 +60,7 @@ class Manga(
     }.trim()
 
     private fun getStatus() = when (seriesStatus) {
-        "ONGOING", "COMING_SOON" -> SManga.ONGOING
+        "ONGOING", "COMING_SOON", "MASS_RELEASED" -> SManga.ONGOING
         "COMPLETED" -> SManga.COMPLETED
         "CANCELLED", "DROPPED" -> SManga.CANCELLED
         else -> SManga.UNKNOWN
@@ -175,4 +176,6 @@ class ViewQuery(
     val chapterId: Int?,
 )
 
-private val dateFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ENGLISH)
+private val dateFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ENGLISH).apply {
+    timeZone = TimeZone.getTimeZone("UTC")
+}

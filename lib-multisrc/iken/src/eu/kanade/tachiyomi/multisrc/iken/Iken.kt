@@ -14,6 +14,7 @@ import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
+import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.lib.i18n.Intl
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
@@ -166,7 +167,7 @@ abstract class Iken(
             val newUrl = response.request.url.newBuilder()
                 .setQueryParameter("page", pageNumber[key]!!.toString())
                 .build()
-            val newResponse = client.newCall(GET(newUrl)).execute()
+            val newResponse = client.newCall(GET(newUrl, headers)).execute()
             return searchMangaParse(newResponse)
         }
 
@@ -320,8 +321,10 @@ abstract class Iken(
     override fun getMangaUrl(manga: SManga): String = "$baseUrl/series/${manga.url.substringBeforeLast("#")}"
 
     override fun mangaDetailsRequest(manga: SManga): Request {
-        val slug = manga.url.substringBeforeLast("#")
-        return GET("$apiUrl/api/post?postSlug=$slug", headers)
+        val url = "$apiUrl/api/post".toHttpUrl().newBuilder()
+            .addQueryParameter("postSlug", manga.url.substringBeforeLast("#"))
+            .build()
+        return GET(url, headers)
     }
 
     override fun mangaDetailsParse(response: Response): SManga = response.parseAs<Post<Manga>>().post.toSManga()
@@ -376,14 +379,23 @@ abstract class Iken(
     // some extensions need to sort image urls by filename, override this to true if so
     protected open val sortPagesByFilename = false
 
-    override fun getChapterUrl(chapter: SChapter): String = "$baseUrl/${chapter.url.substringBeforeLast("#")}"
+    /**
+     * Newer sites answer `api/chapter` with 401 "open the chapter on the website".
+     * Set to true to read the images from the public chapter page instead.
+     */
+    protected open val chapterPagesFromHtml = false
+
+    override fun getChapterUrl(chapter: SChapter): String = "$baseUrl/${chapter.url.substringBeforeLast("#").removePrefix("/")}"
 
     override fun pageListRequest(chapter: SChapter): Request {
         val id = chapter.url.substringAfterLast("#")
+        if (chapterPagesFromHtml) return GET("${getChapterUrl(chapter)}#$id", headers)
         return GET("$apiUrl/api/chapter?chapterId=$id", headers)
     }
 
     override fun pageListParse(response: Response): List<Page> {
+        if (chapterPagesFromHtml) return pageListParseHtml(response)
+
         val data = response.parseAs<PageResponse>().chapter
 
         if (data.isShortLinkLocked) {
@@ -413,6 +425,21 @@ abstract class Iken(
 
         return sortedPages.mapIndexed { idx, p ->
             Page(idx, imageUrl = p.url.replace(" ", "%20"))
+        }
+    }
+
+    private fun pageListParseHtml(response: Response): List<Page> {
+        val chapterId = response.request.url.fragment?.toIntOrNull()
+        val images = response.asJsoup().select("img[data-reader-page-image], .comic-images-wrapper img")
+
+        if (images.isEmpty()) {
+            throw Exception("No pages found, the chapter may be locked. Check it in WebView")
+        }
+
+        launchIO { updateViews(null, chapterId) }
+
+        return images.mapIndexed { idx, img ->
+            Page(idx, imageUrl = img.absUrl("src").replace(" ", "%20"))
         }
     }
 
