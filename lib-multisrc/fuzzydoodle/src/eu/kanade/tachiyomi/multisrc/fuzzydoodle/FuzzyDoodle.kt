@@ -11,15 +11,20 @@ import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.util.asJsoup
+import keiyoushi.utils.applicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import java.io.IOException
 import java.util.Calendar
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
 
 /*
  * https://github.com/jhin1m/fuzzy-doodle
@@ -47,7 +52,9 @@ abstract class FuzzyDoodle(
         launchIO { fetchFilters(document) }
 
         val entries = document.select(popularMangaSelector())
+            .filterNot { it.isBlocked() }
             .map(::popularMangaFromElement)
+            .withoutBlocked()
         val hasNextPage = document.selectFirst(popularMangaNextPageSelector()) != null
 
         return MangasPage(entries, hasNextPage)
@@ -55,7 +62,7 @@ abstract class FuzzyDoodle(
 
     open fun popularMangaFromElement(element: Element) = SManga.create().apply {
         setUrlWithoutDomain(element.selectFirst("a")!!.absUrl("href"))
-        title = element.selectFirst("h2.text-sm")!!.text()
+        title = element.selectFirst("h2.text-sm, h3.text-sm, .ls-title")!!.text()
         thumbnail_url = element.selectFirst("img")?.imgAttr()
     }
 
@@ -74,7 +81,8 @@ abstract class FuzzyDoodle(
 
     open fun latestUpdatesSelector() = if (latestFromHomePage) {
         "section:has(h2:containsOwn(Recent Chapters)) div#card-real," +
-            " section:has(h2:containsOwn(Chapitres récents)) div#card-real"
+            " section:has(h2:containsOwn(Chapitres récents)) div#card-real," +
+            " section:has(#ls-latest-title) .ls-card"
     } else {
         popularMangaSelector()
     }
@@ -87,8 +95,12 @@ abstract class FuzzyDoodle(
 
         val document = response.asJsoup()
         val entries = document.select(latestUpdatesSelector())
+            .filterNot { it.isBlocked() }
             .map(::latestUpdatesFromElement)
-        val hasNextPage = document.selectFirst(latestUpdatesNextPageSelector()) != null
+            .withoutBlocked()
+        // the first home page can come without a pagination bar
+        val isFirstHomePage = latestFromHomePage && response.request.url.queryParameter("page") == "1"
+        val hasNextPage = isFirstHomePage || document.selectFirst(latestUpdatesNextPageSelector()) != null
 
         return MangasPage(entries, hasNextPage)
     }
@@ -155,6 +167,7 @@ abstract class FuzzyDoodle(
 
     override fun getFilterList(): FilterList {
         val filters = mutableListOf<Filter<*>>()
+        val genreList = genreList.filterNot { (label, value) -> isBlocked("$label $value") }
 
         if (typeList.isNotEmpty()) {
             filters.add(TypeFilter(typeList))
@@ -179,35 +192,38 @@ abstract class FuzzyDoodle(
     // details
     override fun mangaDetailsParse(response: Response): SManga {
         val document = response.asJsoup()
-        return SManga.create().apply {
-            val genres = mutableListOf<String>()
-            with(document.selectFirst("main > section > div")!!) {
-                thumbnail_url = selectFirst("div.relative img")?.imgAttr()
-                title = selectFirst("div.flex > h1, div.flex > h2")!!.ownText()
-                genres.addAll(select("div.flex > a.inline-block").eachText())
-                description = buildString {
-                    selectFirst("div:has(> p#description)")?.let {
-                        it.selectFirst("span.font-semibold")?.remove()
-                        it.select("#show-more").remove()
-                        append(it.text())
+        throwIfBlocked(isBlocked(document, response.request.url))
+        return mangaDetailsParse(document)
+    }
+
+    private fun mangaDetailsParse(document: Document) = SManga.create().apply {
+        val genres = mutableListOf<String>()
+        with(document.selectFirst(DETAILS)!!) {
+            thumbnail_url = selectFirst("div.relative img")?.imgAttr()
+            title = selectFirst("div.flex > h1, div.flex > h2")!!.ownText()
+            genres.addAll(select(GENRE_LINKS).eachText())
+            description = buildString {
+                selectFirst("div:has(> #description)")?.clone()?.let {
+                    it.selectFirst("span.font-semibold")?.remove()
+                    it.select("#show-more").remove()
+                    append(it.text())
+                }
+                selectFirst("div.flex > h1 + div > span.text-sm, div.flex > h2 + div > span.text-sm")?.text()?.let {
+                    if (it.isNotEmpty()) {
+                        append("\n\n")
+                        append("Alternative Title: ")
+                        append(it)
                     }
-                    selectFirst("div.flex > h1 + div > span.text-sm, div.flex > h2 + div > span.text-sm")?.text()?.let {
-                        if (it.isNotEmpty()) {
-                            append("\n\n")
-                            append("Alternative Title: ")
-                            append(it)
-                        }
-                    }
-                }.trim()
-            }
-            document.selectFirst("div#buttons + div.hidden, div:has(> div#buttons) + div.flex")?.run {
-                status = (getInfo("Status") ?: getInfo("Statut")).parseStatus()
-                artist = (getInfo("Artist") ?: getInfo("المؤلف") ?: getInfo("Artiste")).removePlaceHolder()
-                author = (getInfo("Author") ?: getInfo("الرسام") ?: getInfo("Auteur")).removePlaceHolder()
-                (getInfo("Type") ?: getInfo("النوع"))?.also { genres.add(0, it) }
-            }
-            genre = genres.joinToString()
+                }
+            }.trim()
         }
+        document.selectFirst("div#buttons + div.hidden, div:has(> div#buttons) + div.flex")?.run {
+            status = (getInfo("Status") ?: getInfo("Statut")).parseStatus()
+            artist = (getInfo("Artist") ?: getInfo("المؤلف") ?: getInfo("Artiste")).removePlaceHolder()
+            author = (getInfo("Author") ?: getInfo("الرسام") ?: getInfo("Auteur")).removePlaceHolder()
+            (getInfo("Type") ?: getInfo("النوع"))?.also { genres.add(0, it) }
+        }
+        genre = genres.joinToString()
     }
 
     protected open fun String?.parseStatus(): Int {
@@ -242,7 +258,11 @@ abstract class FuzzyDoodle(
                         page++
                         client.newCall(GET("$originalUrl?page=$page", headers)).execute()
                     }
-                }.asJsoup()
+                }.use {
+                    if (!it.isSuccessful) throw IOException("HTTP ${it.code}")
+                    it.asJsoup()
+                }
+                if (page == 1) throwIfBlocked(isBlocked(doc, response.request.url))
 
                 addAll(doc.select(chapterListSelector()).map(::chapterFromElement))
             } while (doc.selectFirst(chapterListNextPageSelector()) != null)
@@ -288,11 +308,11 @@ abstract class FuzzyDoodle(
                 cal.apply { add(Calendar.WEEK_OF_YEAR, -number) }.timeInMillis
             }
 
-            listOf("month", "mes").any { it in this } -> {
+            listOf("month", "mes", "mois").any { it in this } -> {
                 cal.apply { add(Calendar.MONTH, -number) }.timeInMillis
             }
 
-            listOf("year", "año").any { it in this } -> {
+            listOf("year", "año", " an").any { it in this } -> {
                 cal.apply { add(Calendar.YEAR, -number) }.timeInMillis
             }
 
@@ -303,6 +323,9 @@ abstract class FuzzyDoodle(
     // pages
     override fun pageListParse(response: Response): List<Page> {
         val document = response.asJsoup()
+        // /manga/title/1 belongs to /manga/title
+        val segments = response.request.url.pathSegments
+        throwIfBlocked(isBlocked("${document.title()} $segments") || isBlockedTitle(segments.dropLast(1).toPath()))
         return document.select("div#chapter-container > img").mapIndexed { idx, img ->
             Page(idx, imageUrl = img.imgAttr())
         }
@@ -318,7 +341,82 @@ abstract class FuzzyDoodle(
 
     override fun imageUrlParse(response: Response): String = throw UnsupportedOperationException()
 
+    // blocked content, hard-coded and not configurable
+
+    /**
+     * Not every site shows the genres in its lists, so each new title's own page is asked for them, once.
+     * Only turn this off for a site whose genre list has none of the blocked genres. Its titles are then only
+     * checked when they are opened.
+     */
+    protected open val checkListedTitles = true
+
+    private val checker by lazy {
+        Executors.newFixedThreadPool(4) { Thread(it, name).apply { isDaemon = true } }
+    }
+
+    // Title path to "is blocked", renewed each time the title is opened. Rename the file when BLOCKED_CONTENT changes.
+    private val checkedTitles by lazy { applicationContext.getSharedPreferences("source_${id}_blocked", 0x0000) }
+
+    // A title that cannot be checked is left out and asked again next time.
+    private fun List<SManga>.withoutBlocked(): List<SManga> {
+        if (isEmpty()) return this
+
+        val checks = map { checker.submit(Callable { runCatching { isBlockedTitle(it.url) } }) }.map { it.get() }
+        if (checks.all { it.isFailure }) checks.first().getOrThrow()
+
+        return filterIndexed { i, _ -> checks[i].getOrNull() == false }
+    }
+
+    private fun isBlockedTitle(path: String): Boolean {
+        if (!checkListedTitles || checkedTitles.contains(path)) return checkedTitles.getBoolean(path, false)
+
+        return client.newCall(GET(baseUrl + path, headers)).execute().use {
+            if (!it.isSuccessful) throw IOException("HTTP ${it.code}")
+            isBlocked(it.asJsoup(), it.request.url, path)
+        }
+    }
+
+    private fun isBlocked(titlePage: Document, url: HttpUrl, path: String = url.pathSegments.toPath()): Boolean {
+        val manga = mangaDetailsParse(titlePage)
+        val genreLinks = titlePage.selectFirst(DETAILS)!!.select(GENRE_LINKS).eachAttr("href")
+        if (checkListedTitles && genreLinks.isEmpty()) throw Exception("This title has no genres, so it cannot be checked")
+        val blocked = isBlocked("${manga.title} ${manga.genre} ${manga.description} $genreLinks ${url.pathSegments}")
+        checkedTitles.edit().putBoolean(path, blocked).apply()
+        return blocked
+    }
+
+    private fun List<String>.toPath() = joinToString("/", "/")
+
+    // Some sites put the genres of a list entry right behind its card
+    private fun Element.isBlocked() = isBlocked(outerHtml() + nextElementSibling()?.takeIf { it.tagName() == "span" }?.outerHtml())
+
+    private fun isBlocked(text: String) = BLOCKED_CONTENT.containsMatchIn(text)
+
+    private fun throwIfBlocked(blocked: Boolean) {
+        if (blocked) throw Exception("This title is blocked")
+    }
+
     companion object {
+        private const val DETAILS = "main > section > div"
+        private const val GENRE_LINKS = "div.flex > a.inline-block"
+
+        private val BLOCKED_CONTENT = listOf(
+            "loli(s|tas?|[ck]ons?)?",
+            "shota(s|[ck]ons?)?",
+            "toddler[ -]?[ck]on",
+            "pre[ -]?teens?",
+            "under[ -]?aged?",
+            "shoujo[ -]?kyouiku",
+            "(ال)?لول[يی](تا|[كک]ون)?",
+            "(ال)?شوتا([كک]ون)?",
+            "(ال)?قاصر(ة|ات|ون|ين)?",
+            // only with its vowel sign, without it the word is "palace"
+            "(ال)?قُصَ?ّ?َ?ر",
+        ).joinToString("|", """(?<![\p{L}\p{N}])(""", """)(?![\p{L}\p{N}])""")
+            // Japanese has no spaces between words, so only a longer katakana word is another word
+            .plus("""|(?<![ァ-ー])(ロリ(コン|ータ)?|ショタ(コン)?)+(?![ァ-ー])""")
+            .toRegex(RegexOption.IGNORE_CASE)
+
         private val numberRegex = Regex("""(\d+)""")
     }
 }
