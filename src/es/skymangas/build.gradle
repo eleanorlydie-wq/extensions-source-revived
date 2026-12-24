@@ -1,7 +1,7 @@
 ext {
     extName = 'SkyMangas'
     extClass = '.SkyMangas'
-    extVersionCode = 4
+    extVersionCode = 5
     baseUrl = 'https://skymangas.com'
     isNsfw = false
 }
