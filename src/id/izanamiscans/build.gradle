@@ -1,9 +1,8 @@
 ext {
     extName = 'Izanami Scans'
     extClass = '.IzanamiScans'
-    themePkg = 'mangathemesia'
-    baseUrl = 'https://izanamiscans.my.id'
-    overrideVersionCode = 1
+    baseUrl = 'https://asmori.my.id'
+    extVersionCode = 34
     isNsfw = false
 }
 
