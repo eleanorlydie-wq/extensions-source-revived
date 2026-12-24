@@ -1,6 +1,6 @@
 package eu.kanade.tachiyomi.extension.en.megatokyo
 
-import android.annotation.SuppressLint
+import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.MangasPage
 import eu.kanade.tachiyomi.source.model.Page
@@ -9,17 +9,11 @@ import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.utils.tryParse
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import rx.Observable
-import java.security.SecureRandom
-import java.security.cert.X509Certificate
 import java.text.SimpleDateFormat
 import java.util.Locale
-import javax.net.ssl.SSLContext
-import javax.net.ssl.TrustManager
-import javax.net.ssl.X509TrustManager
 
 class Megatokyo : HttpSource() {
 
@@ -32,27 +26,6 @@ class Megatokyo : HttpSource() {
     override val supportsLatest = false
 
     private val dateParser = SimpleDateFormat("MMMMM dd, yyyy", Locale.US)
-
-    override val client: OkHttpClient = network.client.newBuilder()
-        .ignoreAllSSLErrors()
-        .build()
-
-    @SuppressLint("CustomX509TrustManager")
-    private fun OkHttpClient.Builder.ignoreAllSSLErrors(): OkHttpClient.Builder {
-        val naiveTrustManager = object : X509TrustManager {
-            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
-            override fun checkClientTrusted(certs: Array<X509Certificate>, authType: String) = Unit
-            override fun checkServerTrusted(certs: Array<X509Certificate>, authType: String) = Unit
-        }
-
-        val insecureSocketFactory = SSLContext.getInstance("TLSv1.2").apply {
-            init(null, arrayOf<TrustManager>(naiveTrustManager), SecureRandom())
-        }.socketFactory
-
-        sslSocketFactory(insecureSocketFactory, naiveTrustManager)
-        hostnameVerifier { _, _ -> true }
-        return this
-    }
 
     override fun fetchPopularManga(page: Int): Observable<MangasPage> {
         val manga = SManga.create().apply {
@@ -71,20 +44,40 @@ class Megatokyo : HttpSource() {
     override fun fetchMangaDetails(manga: SManga): Observable<SManga> = fetchPopularManga(1)
         .map { it.mangas.first().apply { initialized = true } }
 
-    override fun fetchSearchManga(page: Int, query: String, filters: FilterList): Observable<MangasPage> = throw UnsupportedOperationException()
+    // The site has no archive page anymore, the stored manga url only identifies the entry
+    override fun getMangaUrl(manga: SManga): String = baseUrl
 
-    override fun chapterListParse(response: Response): List<SChapter> {
-        val document = response.asJsoup()
-        return document.select("div.content h2:contains(Comics by Date) + div ul li a[name]")
-            .map { element ->
-                SChapter.create().apply {
-                    url = element.attr("href")
-                    chapter_number = url.substringAfterLast("/").toFloatOrNull() ?: -1f
-                    name = element.text()
-                    date_upload = dateParser.tryParse(element.attr("title").replace(ordinalRegex, "$1"))
-                }
-            }.reversed()
+    override fun fetchSearchManga(page: Int, query: String, filters: FilterList): Observable<MangasPage> = fetchPopularManga(page).map { mangasPage ->
+        MangasPage(mangasPage.mangas.filter { it.title.contains(query.trim(), ignoreCase = true) }, false)
     }
+
+    override fun chapterListRequest(manga: SManga): Request = GET(baseUrl, headers)
+
+    // The home page shows the newest strip, strips are numbered from 1 without gaps.
+    // Only the newest one comes with a title and a date.
+    override fun chapterListParse(response: Response): List<SChapter> {
+        val latestInfo = response.asJsoup().selectFirst("#strip img")?.attr("title").orEmpty()
+        val latestNumber = numberRegex.find(latestInfo)?.groupValues?.get(1)?.toInt()
+            ?: throw Exception("Could not find the latest strip")
+
+        return (latestNumber downTo 1).map { number ->
+            SChapter.create().apply {
+                url = "./strip/$number"
+                chapter_number = number.toFloat()
+                name = number.toString().padStart(4, '0')
+                if (number == latestNumber) {
+                    titleRegex.find(latestInfo)?.let { name += " - ${it.groupValues[1]}" }
+                    date_upload = dateParser.tryParse(
+                        latestInfo.substringAfterLast("Number ").substringAfter(", ").replace(ordinalRegex, "$1"),
+                    )
+                }
+            }
+        }
+    }
+
+    override fun getChapterUrl(chapter: SChapter): String = "$baseUrl/strip/${chapter.url.substringAfterLast("/")}"
+
+    override fun pageListRequest(chapter: SChapter): Request = GET(getChapterUrl(chapter), headers)
 
     override fun pageListParse(response: Response): List<Page> {
         val document = response.asJsoup()
@@ -107,6 +100,8 @@ class Megatokyo : HttpSource() {
     override fun mangaDetailsParse(response: Response): SManga = throw UnsupportedOperationException()
 
     companion object {
+        private val numberRegex = "Comic (\\d+)".toRegex()
+        private val titleRegex = "\"(.+)\"".toRegex()
         private val ordinalRegex = "(\\d+)(st|nd|rd|th)".toRegex()
     }
 }
