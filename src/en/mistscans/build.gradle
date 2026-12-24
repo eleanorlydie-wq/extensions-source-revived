@@ -2,8 +2,8 @@ ext {
     extName = 'Mist Scans'
     extClass = '.MistScans'
     themePkg = 'keyoapp'
-    baseUrl = 'https://mistscans.com'
-    overrideVersionCode = 1
+    baseUrl = 'https://mistscans.to'
+    overrideVersionCode = 2
     isNsfw = false
 }
 
