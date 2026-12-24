@@ -8,10 +8,14 @@ import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.util.asJsoup
+import keiyoushi.utils.parseAs
 import keiyoushi.utils.tryParse
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.Response
+import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -57,11 +61,11 @@ class Submanhwa : HttpSource() {
 
     override fun latestUpdatesParse(response: Response): MangasPage {
         val document = response.asJsoup()
-        val mangas = document.select("div[class^=manga-item]").map { element ->
+        val mangas = document.select("a.up-card").map { element ->
             SManga.create().apply {
-                title = element.selectFirst("h3[class^=manga-title] a")!!.text()
-                setUrlWithoutDomain(element.selectFirst("a")!!.absUrl("href"))
-                thumbnail_url = element.selectFirst("img")!!.absUrl("src")
+                title = element.selectFirst(".up-title")!!.text()
+                setUrlWithoutDomain(element.absUrl("href"))
+                thumbnail_url = element.selectFirst("img")?.imgAttr()
             }
         }
 
@@ -88,39 +92,56 @@ class Submanhwa : HttpSource() {
     override fun mangaDetailsParse(response: Response): SManga {
         val document = response.asJsoup()
         return SManga.create().apply {
-            title = document.selectFirst(".manga-title-centered")!!.text()
-            thumbnail_url = document.selectFirst("img")?.absUrl("src")
-            description = document.selectFirst("h5:contains(Resumen) + p")?.text()
+            val info = document.selectFirst(".sr-info")!!
 
-            val box = document.selectFirst(".main-content > .boxed-modern")
+            title = info.selectFirst("h1")!!.text()
+            thumbnail_url = document.selectFirst("img.sr-cover")?.absUrl("src")
+            description = info.selectFirst(".sr-summary > p")?.text()
 
-            status = when (box?.selectFirst(".detail-label:contains(Estado) + .detail-value span")?.text()?.lowercase()) {
-                "completa" -> SManga.COMPLETED
-                "en curso" -> SManga.ONGOING
+            status = when {
+                info.selectFirst(".sr-badge.ongoing") != null -> SManga.ONGOING
+                info.selectFirst(".sr-badge.ended") != null -> SManga.COMPLETED
                 else -> SManga.UNKNOWN
             }
 
-            author = box?.selectFirst(".detail-label:contains(Autor) + .detail-value a")?.text()
-            artist = box?.selectFirst(".detail-label:contains(Artist) + .detail-value a")?.text()
-            genre = box?.select(".detail-label:contains(Categor) + .detail-value a")?.joinToString { it.text() }
+            author = info.select("dt:contains(Autor) + dd a").joinToString { it.text() }
+            artist = info.select("dt:contains(Artist) + dd a").joinToString { it.text() }
+            genre = info.select(".sr-cat, .sr-tag").joinToString { it.text().removePrefix("#").trim() }
         }
     }
 
     override fun chapterListParse(response: Response): List<SChapter> {
-        val document = response.asJsoup()
-        return document.select(".chapters-grid [class^=chapter-card]").map { element ->
-            SChapter.create().apply {
-                val a = element.selectFirst("a.chapter-link")!!
-                name = a.text()
-                setUrlWithoutDomain(a.absUrl("href"))
+        // The series page only contains the newest chapters, the site loads the others separately
+        val mangaId = response.asJsoup().selectFirst("#item-rating")!!.attr("data-item")
+        val url = "$baseUrl/lista-capitulos/serie/$mangaId".toHttpUrl().newBuilder()
+            .addQueryParameter("orden", "desc")
+            .addQueryParameter("limit", "200")
 
-                val date = element.selectFirst("span:has(i.glyphicon-time)")?.text()
-                    ?: element.selectFirst(".chapter-preview-meta > span")?.text()
+        val chapters = mutableListOf<SChapter>()
+        do {
+            url.setQueryParameter("offset", chapters.size.toString())
+            val page = client.newCall(GET(url.build(), headers)).execute().parseAs<ChapterListDto>()
+            val pageChapters = Jsoup.parseBodyFragment(page.html, baseUrl)
+                .select("[id^=chapter-card]")
+                .map(::chapterFromElement)
+            chapters += pageChapters
+        } while (page.hasNext && pageChapters.isNotEmpty())
 
-                date_upload = dateFormat.tryParse(date)
-            }
-        }
+        return chapters
     }
+
+    private fun chapterFromElement(element: Element) = SChapter.create().apply {
+        val a = element.selectFirst("a.lc-t")!!
+        name = a.text()
+        setUrlWithoutDomain(a.absUrl("href"))
+        date_upload = dateFormat.tryParse(element.selectFirst(".lc-d")?.ownText()?.substringAfter(" "))
+    }
+
+    @Serializable
+    private class ChapterListDto(
+        val html: String,
+        @SerialName("mas") val hasNext: Boolean,
+    )
 
     override fun pageListParse(response: Response): List<Page> {
         val document = response.asJsoup()
