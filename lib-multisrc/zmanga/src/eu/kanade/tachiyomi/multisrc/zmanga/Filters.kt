@@ -71,7 +71,6 @@ internal fun getGenreList() = listOf(
     Tag("horror", "Horror"),
     Tag("isekai", "Isekai"),
     Tag("josei", "Josei"),
-    Tag("loli", "Loli"),
     Tag("magic", "Magic"),
     Tag("manga", "Manga"),
     Tag("manhua", "Manhua"),
