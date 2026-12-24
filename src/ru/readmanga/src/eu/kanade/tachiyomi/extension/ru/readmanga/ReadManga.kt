@@ -25,6 +25,11 @@ class ReadManga : GroupLe("ReadManga", "https://a.zazaza.me", "ru") {
     )
 
     override fun chapterScanlatorFromElement(chapterLinkElement: Element, chapterRowElement: Element): String {
+        val rawTranslations = chapterLinkElement.attr("data-translations")
+        if (rawTranslations.isBlank()) {
+            return super.chapterScanlatorFromElement(chapterLinkElement, chapterRowElement)
+        }
+
         val document = chapterRowElement.ownerDocument()
             ?: return super.chapterScanlatorFromElement(chapterLinkElement, chapterRowElement)
 
@@ -46,17 +51,16 @@ class ReadManga : GroupLe("ReadManga", "https://a.zazaza.me", "ru") {
             return super.chapterScanlatorFromElement(chapterLinkElement, chapterRowElement)
         }
 
-        val rawTranslations = chapterLinkElement.attr("data-translations")
-        if (rawTranslations.isBlank()) {
-            return super.chapterScanlatorFromElement(chapterLinkElement, chapterRowElement)
-        }
-
         val normalizedTranslations = rawTranslations.replace("&quot;", "\"")
-        val translationIds = Regex(""""(?:personId|secondPersonId)":\s*(\d+)""").findAll(normalizedTranslations)
+        val translationIds = TRANSLATION_IDS_REGEX.findAll(normalizedTranslations)
             .mapNotNull { it.groupValues.getOrNull(1)?.toLongOrNull() }
             .toSet()
 
-        return if (selectedTranslatorId in translationIds) selectedTranslatorName else ""
+        return if (selectedTranslatorId in translationIds) {
+            selectedTranslatorName
+        } else {
+            super.chapterScanlatorFromElement(chapterLinkElement, chapterRowElement)
+        }
     }
     private fun getAdditionalFilterList() = listOf(
         Genre("Высокий рейтинг", "s_high_rate"),
@@ -72,6 +76,7 @@ class ReadManga : GroupLe("ReadManga", "https://a.zazaza.me", "ru") {
         Genre("Онгоинг", "s_ongoing"),
     )
     private fun getMoreList() = listOf(
+        Genre("Анимация", "el_10181"),
         Genre("В цвете", "el_7290"),
         Genre("Веб", "el_2160"),
         Genre("На экранах", "el_9795"),
@@ -91,6 +96,7 @@ class ReadManga : GroupLe("ReadManga", "https://a.zazaza.me", "ru") {
         Genre("Додзинси", "el_2141"),
         Genre("Арт", "el_5685"),
         Genre("Ёнкома", "el_2161"),
+        Genre("Журнал", "el_10266"),
         Genre("Комикс", "el_3515"),
         Genre("Манга", "el_9451"),
         Genre("Манхва", "el_3001"),
@@ -102,23 +108,32 @@ class ReadManga : GroupLe("ReadManga", "https://a.zazaza.me", "ru") {
         Genre("боевые искусства", "el_2143"),
         Genre("гарем", "el_2142"),
         Genre("гендерная интрига", "el_2156"),
+        Genre("девушки", "el_10246"),
         Genre("детектив", "el_2152"),
         Genre("дзёсэй", "el_2158"),
         Genre("драма", "el_2118"),
+        Genre("женщины", "el_10299"),
+        Genre("игровое шоу", "el_10282"),
         Genre("история", "el_2119"),
-        Genre("игра", "el_2154"),
         Genre("исэкай", "el_9450"),
         Genre("киберпанк", "el_8032"),
         Genre("кодомо", "el_2137"),
         Genre("комедия", "el_2136"),
+        Genre("криминал", "el_10250"),
+        Genre("любовный роман", "el_10281"),
+        Genre("мистика", "el_10292"),
+        Genre("мужчины", "el_10277"),
         Genre("музыка", "el_9514"),
         Genre("научная фантастика", "el_2133"),
+        Genre("нуар", "el_10251"),
         Genre("пародия", "el_9524"),
         Genre("повседневность", "el_2135"),
         Genre("постапокалиптика", "el_2151"),
         Genre("приключения", "el_2130"),
         Genre("психология", "el_2144"),
+        Genre("радиошоу", "el_10267"),
         Genre("романтика", "el_2121"),
+        Genre("сверхъестественное", "el_2159"),
         Genre("сёдзё", "el_2122"),
         Genre("сёнэн", "el_2134"),
         Genre("спорт", "el_2129"),
@@ -128,7 +143,9 @@ class ReadManga : GroupLe("ReadManga", "https://a.zazaza.me", "ru") {
         Genre("ужасы", "el_2125"),
         Genre("фэнтези", "el_2131"),
         Genre("школа", "el_2127"),
+        Genre("эротика", "el_10289"),
         Genre("этти", "el_2149"),
+        Genre("юноши", "el_10245"),
     )
 
     override fun setupPreferenceScreen(screen: androidx.preference.PreferenceScreen) {
@@ -163,5 +180,6 @@ class ReadManga : GroupLe("ReadManga", "https://a.zazaza.me", "ru") {
         private const val DOMAIN_PREF = "Домен"
         private const val DEFAULT_DOMAIN_PREF = "pref_default_domain"
         private const val DOMAIN_TITLE = "Домен"
+        private val TRANSLATION_IDS_REGEX = Regex(""""(?:personId|secondPersonId)":\s*(\d+)""")
     }
 }
