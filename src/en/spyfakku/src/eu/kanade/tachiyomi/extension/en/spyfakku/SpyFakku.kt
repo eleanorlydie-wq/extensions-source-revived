@@ -1,6 +1,5 @@
 package eu.kanade.tachiyomi.extension.en.spyfakku
 
-import android.annotation.SuppressLint
 import androidx.preference.ListPreference
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.network.GET
@@ -21,6 +20,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -28,14 +28,9 @@ import okhttp3.Request
 import okhttp3.Response
 import rx.Observable
 import uy.kohesive.injekt.injectLazy
-import java.security.SecureRandom
-import java.security.cert.X509Certificate
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
-import javax.net.ssl.SSLContext
-import javax.net.ssl.TrustManager
-import javax.net.ssl.X509TrustManager
 import kotlin.random.Random
 import kotlin.time.Duration.Companion.seconds
 
@@ -54,9 +49,9 @@ class SpyFakku :
     override val baseUrl: String
         get() {
             val index = preferences.getString(MIRROR_PREF_KEY, "0")!!.toInt()
-                .coerceAtMost(mirrors.size - 1)
 
-            return mirrors[index]
+            // A removed mirror may still be selected
+            return mirrors.getOrElse(index) { mirrors[0] }
         }
 
     private val baseImageUrl = "$TMP_CDN_URL/image"
@@ -95,26 +90,6 @@ class SpyFakku :
                 chain.proceed(chain.request())
             }
         }
-        // airdns domain is self-signed
-        .apply {
-            val naiveTrustManager =
-                @SuppressLint("CustomX509TrustManager")
-                object : X509TrustManager {
-                    override fun getAcceptedIssuers(): Array<X509Certificate?> = emptyArray()
-                    override fun checkClientTrusted(certs: Array<X509Certificate>, authType: String) = Unit
-                    override fun checkServerTrusted(certs: Array<X509Certificate>, authType: String) = Unit
-                }
-
-            val insecureSocketFactory = SSLContext.getInstance("SSL").apply {
-                val trustAllCerts = arrayOf<TrustManager>(naiveTrustManager)
-                init(null, trustAllCerts, SecureRandom())
-            }.socketFactory
-
-            sslSocketFactory(insecureSocketFactory, naiveTrustManager)
-            hostnameVerifier { _, _ -> true }
-        }
-        // airdns domain is protected by Anibus
-        .addInterceptor(AnibusInterceptor)
         .rateLimit(2, 1.seconds)
         .build()
 
@@ -127,7 +102,7 @@ class SpyFakku :
     override fun popularMangaParse(response: Response): MangasPage {
         val library = response.parseAs<HentaiLib>()
 
-        val mangas = library.archives.map { it.toSManga() }
+        val mangas = library.archives.filterNot { it.isBlocked }.map { it.toSManga() }
 
         val hasNextPage = library.page * library.limit < library.total
 
@@ -148,10 +123,6 @@ class SpyFakku :
                         addQueryParameter("sort", filter.getValue())
                         if (filter.getValue() == "random") addQueryParameter("seed", generateSeed())
                         addQueryParameter("order", if (filter.state!!.ascending) "asc" else "desc")
-                    }
-
-                    is SelectFilter -> {
-                        addQueryParameter("limit", filter.vals[filter.state])
                     }
 
                     is TextFilter -> {
@@ -185,26 +156,32 @@ class SpyFakku :
 
     private fun getAdditionals(data: List<JsonElement>): ShortHentai {
         fun Collection<JsonElement>.getTags(): List<Name> = this.map {
-            Name(data[it.jsonPrimitive.int + 2].jsonPrimitive.content, data[it.jsonPrimitive.int + 3].jsonPrimitive.content)
+            val tag = data[it.jsonPrimitive.int].jsonObject
+            Name(
+                data[tag["namespace"]!!.jsonPrimitive.int].jsonPrimitive.content,
+                data[tag["name"]!!.jsonPrimitive.int].jsonPrimitive.content,
+            )
         }
         val hentaiIndexes = json.decodeFromJsonElement<HentaiIndexes>(data[1])
 
+        val title = hentaiIndexes.title?.let { data[it].jsonPrimitive.contentOrNull }
         val hash = data[hentaiIndexes.hash].jsonPrimitive.content
         val thumbnail = data[hentaiIndexes.thumbnail].jsonPrimitive.int
 
         val description = data[hentaiIndexes.description].jsonPrimitive.contentOrNull
-        val releasedAt = data[hentaiIndexes.released_at].jsonPrimitive.content
-        val createdAt = data[hentaiIndexes.created_at].jsonPrimitive.content
+        val releasedAt = data[hentaiIndexes.releasedAt].jsonPrimitive.content
+        val createdAt = data[hentaiIndexes.createdAt].jsonPrimitive.content
         val size = data[hentaiIndexes.size].jsonPrimitive.long
         val pages = data[hentaiIndexes.pages].jsonPrimitive.int
 
         val tags = data[hentaiIndexes.tags].jsonArray.emptyToNull()?.getTags()
         return ShortHentai(
+            title = title,
             hash = hash,
             thumbnail = thumbnail,
             description = description,
-            released_at = releasedAt,
-            created_at = createdAt,
+            releasedAt = releasedAt,
+            createdAt = createdAt,
             tags = tags,
             size = size,
             pages = pages,
@@ -231,12 +208,12 @@ class SpyFakku :
             response1.close()
         } else {
             response1.close()
-            var response: Response = client.newCall(mangaDetailsRequest(manga)).execute()
+            var response: Response = client.newCall(mangaDetailsRequest2(manga)).execute()
             var attempts = 0
             while (attempts < 3 && response.code != 200) {
                 try {
                     response.close()
-                    response = client.newCall(mangaDetailsRequest(manga)).execute()
+                    response = client.newCall(mangaDetailsRequest2(manga)).execute()
                 } catch (_: Exception) {
                 } finally {
                     attempts++
@@ -252,12 +229,14 @@ class SpyFakku :
             }
         }
 
+        add.throwIfBlocked()
+
         return Observable.just(
             manga.apply {
                 with(add) {
                     val tags = tags?.groupBy { it.namespace }
 
-                    url = "/g/$id?$pages&hash=$hash"
+                    url = "${url.substringBefore("?")}?$pages&hash=$hash"
                     author = (tags?.get("circle") ?: tags?.get("artist"))?.joinToString { it.name }
                     artist = tags?.get("artist")?.joinToString { it.name }
                     thumbnail_url = "$baseImageUrl/$hash/$thumbnail?type=cover"
@@ -346,7 +325,7 @@ class SpyFakku :
             while (attempts < 3 && response.code != 200) {
                 try {
                     response.close()
-                    response = client.newCall(mangaDetailsRequest(manga)).execute()
+                    response = client.newCall(mangaDetailsRequest2(manga)).execute()
                 } catch (_: Exception) {
                 } finally {
                     attempts++
@@ -361,12 +340,14 @@ class SpyFakku :
                 response.close()
             }
         }
+        add.throwIfBlocked()
+
         return Observable.just(
             listOf(
                 SChapter.create().apply {
                     name = "Chapter"
                     url = manga.url
-                    date_upload = releasedAtFormat.tryParse(add.released_at)
+                    date_upload = releasedAtFormat.tryParse(add.releasedAt)
                 },
             ),
         )
@@ -381,21 +362,17 @@ class SpyFakku :
 
     // Pages
     override fun fetchPageList(chapter: SChapter): Observable<List<Page>> {
-        if (!chapter.url.contains("&hash=") && !chapter.url.contains("?")) {
-            val response1 = client.newCall(pageListRequest(chapter)).execute()
-            if (response1.isSuccessful) {
-                val hentai = response1.parseAs<Hentai>()
-                response1.close()
-                return Observable.just(
-                    List(hentai.pages) { index ->
-                        Page(index, imageUrl = "$baseImageUrl/${hentai.hash}/${index + 1}")
-                    },
-                )
-            }
+        // Asked even when the address already holds the hash and page count: only the answer has the tags
+        val response1 = client.newCall(pageListRequest(chapter)).execute()
+        val add: ShortHentai
+
+        if (response1.isSuccessful) {
+            add = response1.parseAs<ShortHentai>()
+            response1.close()
+        } else {
             response1.close()
             val response = client.newCall(pageListRequest2(chapter)).execute()
 
-            val add: ShortHentai
             try {
                 add = getAdditionals(response.parseAs<Nodes>().nodes.last().data)
             } catch (e: Exception) {
@@ -403,19 +380,12 @@ class SpyFakku :
             } finally {
                 response.close()
             }
-
-            return Observable.just(
-                List(add.pages) { index ->
-                    Page(index, imageUrl = "$baseImageUrl/${add.hash}/${index + 1}")
-                },
-            )
         }
-        val hash: String = chapter.url.substringAfter("hash=")
-        val pages: Int = chapter.url.substringAfter("?").substringBefore("&").toInt()
+        add.throwIfBlocked()
 
         return Observable.just(
-            List(pages) { index ->
-                Page(index, imageUrl = "$baseImageUrl/$hash/${index + 1}")
+            List(add.pages) { index ->
+                Page(index, imageUrl = "$baseImageUrl/${add.hash}/${index + 1}")
             },
         )
     }
@@ -432,6 +402,10 @@ class SpyFakku :
     override fun pageListParse(response: Response): List<Page> = throw UnsupportedOperationException()
 
     // Others
+    private fun ShortHentai.throwIfBlocked() {
+        if (isBlocked) throw Exception("This title is blocked")
+    }
+
     private inline fun <reified T> Response.parseAs(): T = json.decodeFromString(body.string())
 
     private fun generateSeed(): String {
@@ -464,8 +438,6 @@ class SpyFakku :
 private const val MIRROR_PREF_KEY = "pref_mirror"
 private val mirrors = arrayOf(
     "https://hentalk.pw",
-    "https://fakku.cc",
-    "https://fakkuonion.airdns.org:4096",
 )
 private const val TMP_CDN_DOMAIN = "127.0.0.1"
 private const val TMP_CDN_URL = "http://$TMP_CDN_DOMAIN"

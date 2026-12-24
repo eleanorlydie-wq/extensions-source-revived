@@ -19,10 +19,13 @@ class Hentai(
     val thumbnail: Int,
     val pages: Int,
     val tags: List<Name>?,
-)
+) {
+    val isBlocked get() = isBlocked(title, tags)
+}
 
 @Serializable
 class ShortHentai(
+    val title: String? = null,
     val hash: String,
     val thumbnail: Int,
     val description: String?,
@@ -38,6 +41,8 @@ class ShortHentai(
         releasedAt = released_at ?: releasedAt
         createdAt = created_at ?: createdAt
     }
+
+    val isBlocked get() = isBlocked(title, tags)
 }
 
 @Serializable
@@ -45,6 +50,11 @@ class Name(
     val namespace: String,
     val name: String,
 )
+
+// Hard-coded and not configurable. Covers titles and tags only, so untagged works can get through.
+private val BLOCKED_CONTENT = Regex("""\b(loli(s|ta|tas|con|cons)?|shota(s|con|cons)?|toddler[ -]?con|kodomo|pre[ -]?teens?|under[ -]?aged?|shoujo[ -]?kyouiku|comic lo)\b""", RegexOption.IGNORE_CASE)
+
+private fun isBlocked(title: String?, tags: List<Name>?) = (tags.orEmpty().map { it.name } + title.orEmpty()).any { BLOCKED_CONTENT.containsMatchIn(it.replace('_', ' ')) }
 
 @Serializable
 class Nodes(
@@ -58,11 +68,12 @@ class Data(
 
 @Serializable
 class HentaiIndexes(
+    val title: Int? = null,
     val hash: Int,
     val thumbnail: Int,
     val description: Int,
-    val released_at: Int,
-    val created_at: Int,
+    val releasedAt: Int,
+    val createdAt: Int,
     val tags: Int,
     val size: Int,
     val pages: Int,
