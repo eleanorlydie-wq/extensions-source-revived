@@ -3,7 +3,7 @@ ext {
     extClass = '.NyxScans'
     themePkg = 'iken'
     baseUrl = 'https://nyxscans.com'
-    overrideVersionCode = 4
+    overrideVersionCode = 5
     isNsfw = false
 }
 
