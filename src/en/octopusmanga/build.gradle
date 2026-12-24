@@ -3,7 +3,7 @@ ext {
     extClass = '.OctopusManga'
     themePkg = 'madara'
     baseUrl = 'https://octopusmanga.com'
-    overrideVersionCode = 0
+    overrideVersionCode = 1
     isNsfw = true
 }
 
