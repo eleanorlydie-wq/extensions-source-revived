@@ -15,9 +15,11 @@ import keiyoushi.utils.tryParse
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.Response
+import rx.Observable
 import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Locale
+import java.util.TimeZone
 import kotlin.time.Duration.Companion.seconds
 
 class PlumaComics : HttpSource() {
@@ -36,7 +38,9 @@ class PlumaComics : HttpSource() {
 
     override val versionId = 6
 
-    private val dateFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ENGLISH)
+    private val dateFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ENGLISH).apply {
+        timeZone = TimeZone.getTimeZone("UTC")
+    }
 
     // Popular
     // The site migrated from Madara HTML to a Next.js SPA and "/series" now redirects
@@ -66,6 +70,13 @@ class PlumaComics : HttpSource() {
     override fun latestUpdatesParse(response: Response): MangasPage = popularMangaParse(response)
 
     // Search
+
+    // The search API answers nothing to an empty query.
+    override fun fetchSearchManga(page: Int, query: String, filters: FilterList): Observable<MangasPage> = if (query.isBlank()) {
+        fetchPopularManga(page)
+    } else {
+        super.fetchSearchManga(page, query, filters)
+    }
 
     override fun searchMangaRequest(page: Int, query: String, filters: FilterList): Request {
         val url = "$baseUrl/api/search".toHttpUrl().newBuilder()
@@ -98,6 +109,7 @@ class PlumaComics : HttpSource() {
             thumbnail_url = document.selectFirst("img[loading=eager]")?.absUrl("src")
             description = document.selectFirst("p.whitespace-pre-line")?.text()
             genre = document.select("a[href*=genre]").joinToString { it.text() }
+            if (document.selectFirst("h1 + div > span:contains(Em andamento)") != null) status = SManga.ONGOING
             setUrlWithoutDomain(document.location())
         }
     }
@@ -108,7 +120,7 @@ class PlumaComics : HttpSource() {
         val document = response.asJsoup()
         return document.select("li a[href*=\"/view/\"]").map { element ->
             SChapter.create().apply {
-                name = element.selectFirst("strong")!!.text()
+                name = element.selectFirst("span span")!!.text()
                 date_upload = dateFormat.tryParse(element.selectFirst("time[datetime]")?.attr("datetime"))
                 setUrlWithoutDomain(element.absUrl("href"))
             }
@@ -119,7 +131,13 @@ class PlumaComics : HttpSource() {
 
     override fun pageListParse(response: Response): List<Page> {
         val document = response.asJsoup()
-        val chapter = document.extractNextJs<ChapterDto>() ?: throw IOException("Capítulo não encontrado")
+        val chapter = document.extractNextJs<ChapterDto>() ?: throw IOException(
+            if (document.selectFirst("p:contains(assinantes VIP)") != null) {
+                "Este capítulo ainda é exclusivo para assinantes VIP do site"
+            } else {
+                "Capítulo não encontrado"
+            },
+        )
 
         val response = client.newCall(
             GET(

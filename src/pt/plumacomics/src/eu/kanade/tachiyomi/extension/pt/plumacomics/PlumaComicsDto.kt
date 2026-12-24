@@ -24,7 +24,6 @@ class MangaDto(
 class ChapterDto(
     val seriesId: Int,
     val chapterId: Int,
-    val chapterNumber: Int,
 )
 
 @Serializable
