@@ -1,9 +1,9 @@
 ext {
     extName = 'Drake Scans'
     extClass = '.DrakeScans'
-    themePkg = 'mangathemesia'
+    themePkg = 'vinetheme'
     baseUrl = 'https://drakecomic.net'
-    overrideVersionCode = 17
+    overrideVersionCode = 49
     isNsfw = false
 }
 
