@@ -2,8 +2,8 @@ ext {
     extName = 'Coomer'
     extClass = '.Coomer'
     themePkg = 'kemono'
-    baseUrl = 'https://coomer.cr'
-    overrideVersionCode = 4
+    baseUrl = 'https://coomer.st'
+    overrideVersionCode = 5
     isNsfw = true
 }
 
