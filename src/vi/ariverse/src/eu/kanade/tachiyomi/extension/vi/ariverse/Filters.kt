@@ -53,7 +53,7 @@ class SortFilter :
     }
 
     fun toOrderValue(): String? = when (state) {
-        4 -> "asc"
+        3 -> "asc"
         else -> if (toSortValue() != null) "desc" else null
     }
 }

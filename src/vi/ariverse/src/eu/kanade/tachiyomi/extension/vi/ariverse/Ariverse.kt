@@ -24,8 +24,8 @@ import keiyoushi.network.rateLimit
 import keiyoushi.utils.getPreferences
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.tryParse
+import okhttp3.CacheControl
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.Interceptor
 import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.Jsoup
@@ -66,6 +66,8 @@ class Ariverse :
 
     private var cachedAuthToken: String? = null
 
+    private var tokenChecked = false
+
     private val webViewUserAgent: String? by lazy {
         runCatching { WebSettings.getDefaultUserAgent(Injekt.get<Application>()) }
             .getOrNull()
@@ -74,8 +76,7 @@ class Ariverse :
     }
 
     override val client = network.client.newBuilder()
-        .addInterceptor(authInterceptor())
-        .rateLimit(3)
+        .rateLimit(3) { it.host.startsWith("be.") }
         .build()
 
     override fun headersBuilder() = super.headersBuilder()
@@ -87,18 +88,26 @@ class Ariverse :
         authToken?.let { set("Authorization", "Bearer $it") }
     }.build()
 
-    private val apiUrl get() = "$baseUrl/api/v1"
+    private val siteHost get() = baseUrl.toHttpUrl().host.removePrefix("www.")
 
-    private val imageUrl get() = baseUrl.replace("www.", "img.")
+    private val apiUrl get() = "https://be.$siteHost/api/v1"
+
+    private val imageUrl get() = "https://img.$siteHost"
 
     private val allowR18 get() = preferences.getBoolean("pref_r18", false)
 
     // ============================== Auth ====================================
 
+    // Reading the token starts a WebView, so do it once and not for every request while logged out.
     private val authToken: String?
         @Synchronized
-        get() = cachedAuthToken
-            ?: getTokenFromWebView()?.also { cachedAuthToken = it }
+        get() {
+            if (cachedAuthToken == null && !tokenChecked) {
+                cachedAuthToken = getTokenFromWebView()
+                tokenChecked = true
+            }
+            return cachedAuthToken
+        }
 
     @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
     private fun getTokenFromWebView(): String? {
@@ -158,21 +167,6 @@ class Ariverse :
             token = value
             latch.countDown()
         }
-    }
-
-    private fun authInterceptor() = Interceptor { chain ->
-        val original = chain.request()
-        val token = authToken
-
-        val request = if (token != null) {
-            original.newBuilder()
-                .header("Authorization", "Bearer $token")
-                .build()
-        } else {
-            original
-        }
-
-        chain.proceed(request)
     }
 
     private fun randomJavascriptInterfaceName(): String {
@@ -286,6 +280,8 @@ class Ariverse :
 
     // ============================== Details ===============================
 
+    override fun getMangaUrl(manga: SManga) = "$baseUrl${manga.url}"
+
     override fun mangaDetailsRequest(manga: SManga): Request {
         val slug = manga.url.substringAfterLast("/")
         val url = "$apiUrl/stories/$slug".toHttpUrl()
@@ -328,6 +324,9 @@ class Ariverse :
         status == null -> SManga.UNKNOWN
         status.contains("ongoing", ignoreCase = true) -> SManga.ONGOING
         status.contains("completed", ignoreCase = true) -> SManga.COMPLETED
+        status.contains("hiatus", ignoreCase = true) -> SManga.ON_HIATUS
+        status.contains("cancelled", ignoreCase = true) -> SManga.CANCELLED
+        status.contains("dropped", ignoreCase = true) -> SManga.CANCELLED
         else -> SManga.UNKNOWN
     }
 
@@ -347,7 +346,8 @@ class Ariverse :
             .map { chapter ->
                 SChapter.create().apply {
                     url = "/comic/story/${chapterData.story.slug}/${chapter.slug}"
-                    name = chapter.title
+                    name = chapter.title?.takeIf { it.isNotBlank() }
+                        ?: "Chapter ${chapter.number.toString().removeSuffix(".0")}"
                     chapter_number = chapter.number.toFloat()
                     date_upload = chapter.publishedAt?.let { DATE_FORMAT.tryParse(it) } ?: 0L
                 }
@@ -355,6 +355,8 @@ class Ariverse :
     }
 
     // ============================== Pages =================================
+
+    override fun getChapterUrl(chapter: SChapter) = "$baseUrl${chapter.url}"
 
     override fun pageListRequest(chapter: SChapter): Request {
         val parts = chapter.url.trim('/').split("/")
@@ -365,7 +367,16 @@ class Ariverse :
     }
 
     override fun pageListParse(response: Response): List<Page> {
-        val chapterDetail = response.parseAs<ChapterDetailResponse>().data
+        var chapterDetail = response.parseAs<ChapterDetailResponse>().data
+
+        // The user may have logged in after the token was last looked up.
+        if (chapterDetail.contentLocked && cachedAuthToken == null) {
+            tokenChecked = false
+            if (authToken != null) {
+                val request = GET(response.request.url, apiHeaders(), CacheControl.FORCE_NETWORK)
+                chapterDetail = client.newCall(request).execute().parseAs<ChapterDetailResponse>().data
+            }
+        }
 
         if (chapterDetail.contentLocked) {
             throw Exception(LOGIN_WEBVIEW_MESSAGE)
@@ -413,7 +424,7 @@ class Ariverse :
 
         private val DATE_FORMAT by lazy {
             SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ROOT).apply {
-                timeZone = TimeZone.getTimeZone("Asia/Ho_Chi_Minh")
+                timeZone = TimeZone.getTimeZone("UTC")
             }
         }
 
