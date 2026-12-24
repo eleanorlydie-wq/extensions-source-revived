@@ -16,9 +16,12 @@
                 <data android:scheme="https" />
 
                 <data android:host="leermangaesp.net" />
+                <data android:host="mangalect.org" />
 
                 <data android:pathPattern="/manga/..*" />
                 <data android:pathPattern="/leer-m/..*" />
+                <data android:pathPattern="/info/..*" />
+                <data android:pathPattern="/lectura/..*" />
             </intent-filter>
         </activity>
     </application>

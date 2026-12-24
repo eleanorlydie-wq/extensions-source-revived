@@ -8,6 +8,7 @@ import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.util.asJsoup
+import keiyoushi.lib.cookieinterceptor.CookieInterceptor
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.tryParse
 import okhttp3.HttpUrl
@@ -30,6 +31,11 @@ class LeerMangaEsp : HttpSource() {
 
     override val supportsLatest = true
 
+    // The session cookie grows with every series opened, until the site answers 502
+    override val client = network.client.newBuilder()
+        .addNetworkInterceptor(CookieInterceptor(DOMAIN, "sessionid" to ""))
+        .build()
+
     private val chapterDateFormat = SimpleDateFormat("MMMM d, yyyy", Locale.ENGLISH)
 
     // ========================= Popular =========================
@@ -38,8 +44,8 @@ class LeerMangaEsp : HttpSource() {
     override fun popularMangaParse(response: Response): MangasPage {
         val allMangas = response.parseAs<List<HomeGridMangaDto>> { body: String ->
             val document = Jsoup.parse(body)
-            val popularScript = document.selectFirst("script#populares-ssr")
-            popularScript?.data().orEmpty()
+            document.selectFirst("script#ssr-trends-data")?.data()
+                ?: throw Exception("No se encontró la lista de populares en el sitio")
         }
 
         return MangasPage(
@@ -52,7 +58,7 @@ class LeerMangaEsp : HttpSource() {
     override fun latestUpdatesRequest(page: Int): Request {
         val url = baseUrl.toHttpUrl().newBuilder()
             .addPathSegment("api")
-            .addPathSegment("latest_chapters_with_dates")
+            .addPathSegments("latest_chapters_with_dates/")
             .build()
 
         return GET(url, headers)
@@ -138,7 +144,7 @@ class LeerMangaEsp : HttpSource() {
             ?: return baseUrl
 
         return baseUrl.toHttpUrl().newBuilder()
-            .encodedPath(chapterPath)
+            .encodedPath(chapterPath.replaceFirst(STORED_CHAPTER_PATH_PREFIX, CHAPTER_PATH_PREFIX))
             .build()
             .toString()
     }
@@ -164,6 +170,7 @@ class LeerMangaEsp : HttpSource() {
                 ?: break
 
             client.newCall(GET(nextUrl, headers)).execute().use { nextResponse ->
+                if (!nextResponse.isSuccessful) throw Exception("El sitio respondió con el error HTTP ${nextResponse.code}")
                 currentUrl = nextResponse.request.url
                 currentDocument = nextResponse.asJsoup()
             }
@@ -179,14 +186,14 @@ class LeerMangaEsp : HttpSource() {
         val document = response.asJsoup()
         return document.select("#cascade-view img.manga-image").mapIndexed { i, img ->
             Page(i, "", img.attr("abs:src"))
-        }
+        }.ifEmpty { throw Exception("No se encontraron imágenes en este capítulo") }
     }
 
     override fun imageUrlParse(response: Response): String = throw UnsupportedOperationException()
 
     private fun searchApiUrl(page: Int, query: String?, type: String?, genres: List<String>): HttpUrl = baseUrl.toHttpUrl().newBuilder()
         .addPathSegment("api")
-        .addPathSegment("buscar_mangas")
+        .addPathSegments("buscar_mangas/")
         .addQueryParameter("page", page.toString())
         .addQueryParameter("page_size", PAGE_SIZE.toString())
         .apply {
@@ -211,11 +218,11 @@ class LeerMangaEsp : HttpSource() {
     }
 
     private fun isSupportedDeeplink(url: HttpUrl): Boolean {
-        if (!url.host.contains("leermangaesp")) return false
+        if (!url.host.contains("leermangaesp") && url.host != DOMAIN) return false
 
         val pathSegments = url.pathSegments
         return when (pathSegments.getOrNull(0)?.lowercase(Locale.ROOT)) {
-            "manga", "leer-m" -> !pathSegments.getOrNull(1).isNullOrBlank()
+            "manga", "leer-m", "info", "lectura" -> !pathSegments.getOrNull(1).isNullOrBlank()
             else -> false
         }
     }
@@ -253,6 +260,7 @@ class LeerMangaEsp : HttpSource() {
             }
 
             val chapterPath = baseUrl.toHttpUrl().resolve(href)?.encodedPath
+                ?.replaceFirst(CHAPTER_PATH_PREFIX, STORED_CHAPTER_PATH_PREFIX)
                 ?: return@mapNotNull null
 
             val chapterName = element.selectFirst(".chapter-title")
@@ -298,7 +306,11 @@ class LeerMangaEsp : HttpSource() {
     companion object {
         const val DOMAIN = "mangalect.org"
         const val PAGE_SIZE = 20
-        const val MANGA_PATH_PREFIX = "/manga/"
+        const val MANGA_PATH_PREFIX = "/info/"
+
+        // The site renamed its chapter path. Entries keep the old one, so that saved chapters still match.
+        const val CHAPTER_PATH_PREFIX = "/lectura/"
+        const val STORED_CHAPTER_PATH_PREFIX = "/leer-m/"
         val IMAGE_BASE_URL = "https://images.$DOMAIN/file/leermangaesp".toHttpUrl()
     }
 }
