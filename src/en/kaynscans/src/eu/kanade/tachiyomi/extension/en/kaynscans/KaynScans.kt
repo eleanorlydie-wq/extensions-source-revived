@@ -1,31 +1,29 @@
 package eu.kanade.tachiyomi.extension.en.kaynscans
 
-import eu.kanade.tachiyomi.multisrc.iken.Iken
-import eu.kanade.tachiyomi.source.model.Page
+import eu.kanade.tachiyomi.multisrc.vinetheme.VineTheme
+import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import okhttp3.Request
-import okhttp3.Response
 
 class KaynScans :
-    Iken(
+    VineTheme(
         "Kayn Scans",
         "en",
         "https://kaynscans.com",
-        "https://api.kaynscan.org",
     ) {
 
-    // Migrate from Keyoapp to Iken by checking non slug-only urls
-    override fun chapterListRequest(m: SManga): Request {
-        if (m.url.startsWith('/')) {
+    // Entries saved while the site ran on Keyoapp hold a path instead of a slug
+    override fun chapterListRequest(manga: SManga): Request {
+        if (manga.url.startsWith('/')) {
             throw Exception("Migrate entry from '$name' to '$name'")
         }
-        return super.chapterListRequest(m)
+        return super.chapterListRequest(manga)
     }
 
-    override fun pageListParse(r: Response): List<Page> {
-        if (r.request.url.pathSegments.firstOrNull() != "api") {
+    override fun pageListRequest(chapter: SChapter): Request {
+        if (!chapter.url.startsWith("/series/")) {
             throw Exception("Migrate entry from '$name' to '$name'")
         }
-        return super.pageListParse(r)
+        return super.pageListRequest(chapter)
     }
 }
