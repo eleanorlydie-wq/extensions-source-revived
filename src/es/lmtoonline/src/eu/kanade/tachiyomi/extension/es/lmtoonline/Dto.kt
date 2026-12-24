@@ -14,7 +14,12 @@ private val dateFormat = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z
 @Serializable
 class MangaList(
     val mangas: List<Manga>,
-)
+    private val total: Int,
+    private val page: Int,
+    private val pageSize: Int,
+) {
+    val hasNextPage get() = page * pageSize < total
+}
 
 @Serializable
 class MangaDetails(
@@ -35,29 +40,26 @@ class Manga(
     val genres: List<String>? = null,
     val author: String? = null,
     val artist: String? = null,
-    val latestChapterCreatedAt: String? = null,
-    val totalViews: Int? = null,
 ) {
     fun toSManga() = SManga.create().apply {
         url = slug
         title = this@Manga.title
         description = buildString {
-            append(this@Manga.description)
-            append("\n\n")
+            append(this@Manga.description.orEmpty())
             if (!alternativeTitles.isNullOrEmpty()) {
+                if (isNotEmpty()) append("\n\n")
                 append("Nombres alternativos: ")
                 append(alternativeTitles.joinToString())
             }
         }
         thumbnail_url = coverImage
         genre = buildList {
-            add(type?.replaceFirstChar { it.uppercase() })
+            type?.let { type -> add(type.replaceFirstChar { it.uppercase() }) }
             genres?.let { addAll(it) }
         }.joinToString()
         this@Manga.author?.let { author = it }
         this@Manga.artist?.let { artist = it }
         status = parseStatus(this@Manga.status)
-        initialized = true
     }
 
     private fun parseStatus(text: String?): Int = when (text?.lowercase()) {
@@ -78,7 +80,7 @@ class ChapterList(
 class Chapter(
     private val slug: String,
     private val number: Float,
-    private val createdAt: String,
+    private val createdAt: String? = null, // Missing in the chapter page
     val pages: List<String>? = emptyList(),
 ) {
     fun toSChapter(mangaSlug: String) = SChapter.create().apply {

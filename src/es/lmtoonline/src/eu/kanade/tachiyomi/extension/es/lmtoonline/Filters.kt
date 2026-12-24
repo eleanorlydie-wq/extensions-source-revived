@@ -91,15 +91,15 @@ fun getFilters(): FilterList = FilterList(
     NsfwFilter(
         listOf(
             Pair("Todos", ""),
-            Pair("Sin +18", "hide"),
-            Pair("Solo +18", "only"),
+            Pair("Sin +18", "safe"),
+            Pair("Solo +18", "adult"),
         ),
     ),
     OrderFilter(
         listOf(
-            Pair("A-Z", "a-z"),
-            Pair("Más recientes", "recents"),
-            Pair("Mejor valorados", "views"),
+            Pair("A-Z", "title"),
+            Pair("Más recientes", "recent"),
+            Pair("Mejor valorados", "rating"),
         ),
     ),
 )
