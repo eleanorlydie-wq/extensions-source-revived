@@ -53,8 +53,9 @@ class Comix :
     ConfigurableSource {
 
     override val name = "Comix"
-    override val baseUrl = "https://comix.to"
-    private val apiUrl = "https://comix.to/api/v1"
+    override val baseUrl = "https://comix.li"
+    private val apiUrl = "$baseUrl/api/v1"
+    private val siteHost = baseUrl.toHttpUrl().host
     override val lang = "en"
     override val supportsLatest = true
     override val supportsRelatedMangas = false
@@ -104,7 +105,7 @@ class Comix :
         val isScrambled = imageUrl.contains("#scrambled")
         val isV3 = urlWithoutFragment.toHttpUrlOrNull()?.queryParameterNames?.contains("v3") == true
         val isLegacyScramble = isScrambled && !isV3
-        val requestHeaders = if (imageHost.isNotEmpty() && !imageHost.contains("comix.to") && !isLegacyScramble) {
+        val requestHeaders = if (imageHost.isNotEmpty() && !imageHost.contains(siteHost) && !isLegacyScramble) {
             headersBuilder()
                 .removeAll("Origin")
                 .build()
@@ -264,7 +265,7 @@ class Comix :
         ).parseAs<SearchResponse>()
 
         val mangaList = searchResponse.result.items.map {
-            it.toBasicSManga(preferences.posterQuality())
+            it.toBasicSManga(baseUrl, preferences.posterQuality())
         }
         MangasPage(mangaList, searchResponse.result.hasNextPage())
     }
@@ -382,7 +383,7 @@ class Comix :
             ?: return null
 
         val host = queryUrl.host.removePrefix("www.")
-        if (host != baseUrl.toHttpUrl().host.removePrefix("www.")) return null
+        if (host !in SITE_HOSTS) return null
         if (queryUrl.pathSegments.size < 2 || queryUrl.pathSegments[0] != "title") return null
 
         val mangaId = queryUrl.pathSegments[1].substringBefore("-")
@@ -498,6 +499,7 @@ class Comix :
             ?: throw Exception("Could not find manga detail in queries")
 
         detail.parseAs<Manga>().toSManga(
+            baseUrl,
             preferences.posterQuality(),
             preferences.alternativeNamesInDescription(),
             preferences.scorePosition(),
@@ -806,8 +808,8 @@ class Comix :
                         val requestUrl = request.url?.toString()?.toHttpUrlOrNull()
                             ?: return super.shouldInterceptRequest(view, request)
 
-                        val allowedHost = requestUrl.host == "comix.to" ||
-                            requestUrl.host.endsWith(".comix.to") ||
+                        val allowedHost = requestUrl.host == siteHost ||
+                            requestUrl.host.endsWith(".$siteHost") ||
                             requestUrl.host == "challenges.cloudflare.com"
                         if (!allowedHost) return emptyResponse
                         return super.shouldInterceptRequest(view, request)
@@ -939,7 +941,7 @@ class Comix :
             setDefaultValue(DEFAULT_CONTENT_RATING)
         }.let(screen::addPreference)
 
-        // Content preferences (mirrors comix.to's "Content preferences" modal):
+        // Content preferences (mirrors the site's "Content preferences" modal):
         //   - Default Types       — checkbox per type, all checked by default
         //   - Default Demographics — same, all checked by default
         //   - Blocked Genres      — opt-in list of genres to always exclude
@@ -1017,7 +1019,7 @@ class Comix :
             summary = "Include the site's narrative tag list (e.g. Demons, " +
                 "Vampires, Time Travel) alongside the curated genres in the " +
                 "manga details. Off by default — the curated set matches what " +
-                "comix.to itself shows on the page."
+                "the site itself shows on the page."
             setDefaultValue(false)
         }.let(screen::addPreference)
 
@@ -1074,6 +1076,8 @@ class Comix :
     }
 
     companion object {
+        private val SITE_HOSTS = setOf("comix.li", "comix.ws", "comix.st", "comix.to")
+
         private const val PREF_POSTER_QUALITY = "pref_poster_quality"
         private const val PREF_CONTENT_RATING = "pref_content_rating"
         private const val PREF_DEFAULT_TYPES = "pref_default_types"

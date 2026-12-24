@@ -13,6 +13,12 @@
 
 				<data android:scheme="http" />
 				<data android:scheme="https" />
+				<data android:host="comix.li" />
+				<data android:host="www.comix.li" />
+				<data android:host="comix.ws" />
+				<data android:host="www.comix.ws" />
+				<data android:host="comix.st" />
+				<data android:host="www.comix.st" />
 				<data android:host="comix.to" />
 				<data android:host="www.comix.to" />
 				<data android:pathPrefix="/title" />

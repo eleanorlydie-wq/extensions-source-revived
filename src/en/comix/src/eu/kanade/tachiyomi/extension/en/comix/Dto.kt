@@ -57,10 +57,13 @@ class Manga(
         private val medium: String? = null,
         private val large: String? = null,
     ) {
-        fun from(quality: String?) = when (quality) {
-            "large" -> large ?: medium ?: small ?: ""
-            "small" -> small ?: medium ?: large ?: ""
-            else -> medium ?: large ?: small ?: ""
+        fun from(siteUrl: String, quality: String?): String {
+            val path = when (quality) {
+                "large" -> large ?: medium ?: small ?: ""
+                "small" -> small ?: medium ?: large ?: ""
+                else -> medium ?: large ?: small ?: ""
+            }
+            return if (path.startsWith("/")) siteUrl + path else path
         }
     }
 
@@ -86,6 +89,7 @@ class Manga(
         }
 
     fun toSManga(
+        siteUrl: String,
         posterQuality: String?,
         altTitlesInDesc: Boolean = false,
         scorePosition: String,
@@ -140,14 +144,14 @@ class Manga(
             "discontinued" -> SManga.CANCELLED
             else -> SManga.UNKNOWN
         }
-        thumbnail_url = this@Manga.poster?.from(posterQuality)
+        thumbnail_url = this@Manga.poster?.from(siteUrl, posterQuality)
         genre = getGenres(showTags)
     }
 
-    fun toBasicSManga(posterQuality: String?) = SManga.create().apply {
+    fun toBasicSManga(siteUrl: String, posterQuality: String?) = SManga.create().apply {
         url = this@Manga.url?.substringAfter("/title") ?: "/$hid"
         title = this@Manga.title
-        thumbnail_url = this@Manga.poster?.from(posterQuality)
+        thumbnail_url = this@Manga.poster?.from(siteUrl, posterQuality)
     }
 
     private fun buildExtraInfo(): List<String> = buildList {
@@ -319,7 +323,7 @@ class ChapterResponse(
 
     @Serializable
     class Pages(
-        val baseUrl: String,
+        val baseUrl: String = "",
         val items: List<PageDto>,
     )
 
