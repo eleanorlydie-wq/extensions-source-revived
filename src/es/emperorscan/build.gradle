@@ -2,8 +2,8 @@ ext {
     extName = 'Emperor Scan'
     extClass = '.EmperorScan'
     themePkg = 'madara'
-    baseUrl = 'https://imperiomanhua.com'
-    overrideVersionCode = 15
+    baseUrl = 'https://imperiomanhwa.com'
+    overrideVersionCode = 16
     isNsfw = false
 }
 
