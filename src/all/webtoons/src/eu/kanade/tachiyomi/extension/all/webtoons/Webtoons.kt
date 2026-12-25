@@ -163,6 +163,16 @@ open class Webtoons(
             }
         }
 
+        if (query.isBlank()) {
+            // The search page of the site stays empty without a keyword
+            val type = filters.firstInstanceOrNull<SearchType>()?.selected
+                ?: return fetchPopularManga(page)
+
+            return client.newCall(GET("$baseUrl/$langCode/ranking/$type", headers))
+                .asObservableSuccess()
+                .map { MangasPage(popularMangaParse(it).mangas, false) }
+        }
+
         return super.fetchSearchManga(page, query, filters)
     }
 
