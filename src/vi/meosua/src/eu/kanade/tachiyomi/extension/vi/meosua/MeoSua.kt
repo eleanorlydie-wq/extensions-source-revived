@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.extension.vi.meosua
 
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.MangasPage
 import eu.kanade.tachiyomi.source.model.Page
@@ -10,6 +11,12 @@ import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.network.rateLimit
 import keiyoushi.utils.tryParse
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.Response
@@ -21,7 +28,7 @@ import java.util.TimeZone
 class MeoSua : HttpSource() {
     override val name = "MeoSua"
     override val lang = "vi"
-    override val baseUrl = "https://meosua.com"
+    override val baseUrl = "https://meosua.org"
     override val supportsLatest = true
 
     override val client = network.client.newBuilder()
@@ -148,17 +155,22 @@ class MeoSua : HttpSource() {
             .maxOrNull()
             ?: 1
 
-        for (page in 2..maxPage) {
-            val pageUrl = response.request.url.newBuilder()
-                .setQueryParameter("trang", page.toString())
-                .build()
+        // Three at a time: the title page is loaded at the same moment
+        val limit = Semaphore(3)
+        val pageDocuments = runBlocking(Dispatchers.IO) {
+            (2..maxPage).map { page ->
+                val pageUrl = response.request.url.newBuilder()
+                    .setQueryParameter("trang", page.toString())
+                    .build()
 
-            client.newCall(GET(pageUrl, headers)).execute().use { pageResponse ->
-                val pageDocument = pageResponse.asJsoup()
-                allChapters += pageDocument
-                    .select("#chapter-list-tab .chapter-item, .tab-story .chapter-list .chapter-item")
-                    .mapNotNull(::chapterFromElement)
-            }
+                async { limit.withPermit { client.newCall(GET(pageUrl, headers)).await().use { it.asJsoup() } } }
+            }.awaitAll()
+        }
+
+        for (pageDocument in pageDocuments) {
+            allChapters += pageDocument
+                .select("#chapter-list-tab .chapter-item, .tab-story .chapter-list .chapter-item")
+                .mapNotNull(::chapterFromElement)
         }
 
         return allChapters.distinctBy { it.url }
