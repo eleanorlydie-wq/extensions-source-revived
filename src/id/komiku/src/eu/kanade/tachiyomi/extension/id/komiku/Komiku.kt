@@ -31,7 +31,7 @@ class Komiku : HttpSource() {
 
     override val client = network.client.newBuilder()
         .addInterceptor(::headersInterceptor)
-        .rateLimit(2)
+        .rateLimit(2) { it.host.endsWith("komiku.org") }
         .build()
 
     // ============================== Popular ===============================
@@ -88,7 +88,7 @@ class Komiku : HttpSource() {
                 }
             }
 
-            author = document.selectFirst("table.inftable td:contains(Pengarang)+td, table.inftable td:contains(Komikus)+td")?.text()
+            author = document.selectFirst("table.inftable td:contains(Pengarang)+td, table.inftable td:contains(Komikus)+td, table.inftable td:contains(Author)+td")?.text()
             genre = document.select("ul.genre li.genre a span").joinToString { it.text() }.takeIf { it.isNotEmpty() }
             status = parseStatus(document.selectFirst("table.inftable tr > td:contains(Status) + td")?.text())
             thumbnail_url = document.selectFirst("div.ims > img")?.absUrl("src")?.removeQuery()
@@ -145,8 +145,9 @@ class Komiku : HttpSource() {
     override fun pageListParse(response: Response): List<Page> {
         val document = response.asJsoup()
         val url = response.request.url.toString()
-        return document.select("#Baca_Komik img").mapIndexed { i, element ->
-            Page(i, url, element.attr("abs:src"))
+        // The site puts a notice about its own reader between the pages
+        return document.select("#Baca_Komik img:not([src*=/asset/img/])").mapIndexed { i, element ->
+            Page(i, url, element.attr("abs:data-src").ifEmpty { element.attr("abs:src") })
         }
     }
 
