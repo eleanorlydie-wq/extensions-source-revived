@@ -9,9 +9,15 @@ import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.util.asJsoup
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
 import okhttp3.Request
 import okhttp3.Response
+import org.jsoup.nodes.Document
 import rx.Observable
+import java.io.IOException
 
 class PatchFriday : HttpSource() {
 
@@ -70,9 +76,11 @@ class PatchFriday : HttpSource() {
 
     private fun parseChapters(response: Response): List<SChapter> {
         val chapters = mutableListOf<SChapter>()
-        var document = response.asJsoup()
-        var page = document.select("div > div:first-of-type > div:first-of-type > a").attr("abs:href").replace(baseUrl, "").replace("/", "").trim().toInt()
-        while (page > 0) {
+        val newestDocument = response.asJsoup()
+        val newest = newestDocument.select("div > div:first-of-type > div:first-of-type > a").attr("abs:href").replace(baseUrl, "").replace("/", "").trim().toInt()
+        // Each page lists the ten strips up to the given one
+        val olderDocuments = (newest - 10 downTo 1 step 10).chunked(4).flatMap { fetchStripLists(it) }
+        for (document in listOf(newestDocument) + olderDocuments) {
             val element = document.select("div > div > div:first-of-type > a")
             element.forEach {
                 val chapter = SChapter.create()
@@ -82,8 +90,6 @@ class PatchFriday : HttpSource() {
                 chapter.date_upload = System.currentTimeMillis()
                 chapters.add(chapter)
             }
-            page -= 10
-            document = client.newCall(GET("$baseUrl/search/?search=&id=$page", headers)).execute().asJsoup()
         }
         // Add First Chapter becouse for some reason it does not show up in chapter search
         chapters.add(
@@ -95,6 +101,17 @@ class PatchFriday : HttpSource() {
             },
         )
         return chapters
+    }
+
+    private fun fetchStripLists(ids: List<Int>): List<Document> = runBlocking {
+        ids.map { id ->
+            async(Dispatchers.IO) {
+                client.newCall(GET("$baseUrl/search/?search=&id=$id", headers)).execute().use {
+                    if (!it.isSuccessful) throw IOException("HTTP ${it.code}")
+                    it.asJsoup()
+                }
+            }
+        }.awaitAll()
     }
 
     override fun chapterListParse(response: Response): List<SChapter> = throw UnsupportedOperationException()
