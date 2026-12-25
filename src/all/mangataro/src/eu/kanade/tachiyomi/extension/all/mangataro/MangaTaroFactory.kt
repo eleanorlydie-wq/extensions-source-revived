@@ -152,8 +152,6 @@ private val mangaTaroTags = listOf(
     "Kingdoms" to 4006,
     "Level System" to 1020,
     "Light Novel" to 55,
-    "Loli" to 4207,
-    "Lolicon" to 89,
     "Long Strip" to 1172,
     "Love interest falls in love first" to 4007,
     "Love Polygon" to 41,
