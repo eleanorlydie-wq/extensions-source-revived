@@ -8,9 +8,15 @@ import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.util.asJsoup
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
 import okhttp3.Request
 import okhttp3.Response
+import org.jsoup.nodes.Document
 import rx.Observable
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -38,13 +44,12 @@ class IRovedOut : HttpSource() {
 
     override fun fetchChapterList(manga: SManga): Observable<List<SChapter>> {
         val mainPage = client.newCall(GET(baseUrl, headers)).execute().asJsoup()
-        val books = mainPage.select("#menu-menu > li > a[href^=$archiveUrl]")
+        val books = mainPage.select("#menu-menu > li > a[href^=$archiveUrl]").eachAttr("href")
+        val bookPages = books.chunked(4).flatMap { fetchBookPages(it) }
 
         var chapterCounter = 1F
-        val chaptersByBook = books.mapIndexed { bookIndex, book ->
+        val chaptersByBook = bookPages.mapIndexed { bookIndex, bookPage ->
             val bookNumber = bookIndex + 1
-            val bookUrl = book.attr("href")
-            val bookPage = client.newCall(GET(bookUrl, headers)).execute().asJsoup()
             val chapters = bookPage.select(".comic-archive-chapter-wrap")
             chapters.map {
                 val chapterWrap = it.selectFirst(".comic-archive-chapter-wrap")!!
@@ -57,6 +62,17 @@ class IRovedOut : HttpSource() {
             }
         }
         return Observable.just(chaptersByBook.flatten().reversed())
+    }
+
+    private fun fetchBookPages(bookUrls: List<String>): List<Document> = runBlocking {
+        bookUrls.map { bookUrl ->
+            async(Dispatchers.IO) {
+                client.newCall(GET(bookUrl, headers)).execute().use {
+                    if (!it.isSuccessful) throw IOException("HTTP ${it.code}")
+                    it.asJsoup()
+                }
+            }
+        }.awaitAll()
     }
 
     override fun fetchImageUrl(page: Page): Observable<String> {
