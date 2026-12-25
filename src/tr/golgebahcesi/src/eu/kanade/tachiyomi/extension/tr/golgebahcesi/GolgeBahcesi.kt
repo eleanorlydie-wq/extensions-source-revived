@@ -80,7 +80,7 @@ class GolgeBahcesi : HttpSource() {
             url = "/${chapter.id}/${chapter.seriesSlug}/${chapter.slug}"
             name = chapter.title
             chapter_number = chapter.number
-            date_upload = dateFormat.tryParse(chapter.releaseDate ?: chapter.createdAt)
+            date_upload = dateFormat.tryParse((chapter.releaseDate ?: chapter.createdAt)?.substringBefore('.')?.removeSuffix("Z"))
         }
     }
 
@@ -94,9 +94,14 @@ class GolgeBahcesi : HttpSource() {
         return GET("$apiBaseUrl/chapters/$chapterId", headers)
     }
 
-    override fun pageListParse(response: Response): List<Page> = response.parseAs<ChapterDto>().pages?.map { page ->
-        Page(page.index, imageUrl = page.url)
-    } ?: emptyList()
+    override fun pageListParse(response: Response): List<Page> {
+        val pages = response.parseAs<ChapterDto>().pages.orEmpty()
+        // New chapters are encrypted for the reader of the site
+        if (pages.any { it.url.endsWith(".enc") }) {
+            throw Exception("Bu bölüm yalnızca sitenin kendi okuyucusunda açılıyor. Lütfen WebView'da okuyun.")
+        }
+        return pages.map { page -> Page(page.index, imageUrl = page.url) }
+    }
 
     override fun getFilterList() = FilterList(
         SortFilter(),
@@ -107,7 +112,7 @@ class GolgeBahcesi : HttpSource() {
     )
 
     private val dateFormat by lazy {
-        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.ROOT).apply {
+        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.ROOT).apply {
             timeZone = TimeZone.getTimeZone("UTC")
         }
     }
