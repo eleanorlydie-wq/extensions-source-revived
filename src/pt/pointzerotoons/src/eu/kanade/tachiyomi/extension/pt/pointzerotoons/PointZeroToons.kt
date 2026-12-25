@@ -26,7 +26,7 @@ class PointZeroToons :
         dateFormat = SimpleDateFormat("dd.MM.yyyy", Locale.ROOT),
     ) {
     override val client = super.client.newBuilder()
-        .rateLimit(3)
+        .rateLimit(3) { !it.encodedPath.startsWith("/wp-content/") }
         .build()
 
     // The site's custom theme pages by path and searches with "s"
@@ -37,17 +37,24 @@ class PointZeroToons :
             "" -> null
             else -> url.queryParameter("order")
         }
+        // Any "author" parameter, also an empty one, leads to the home page.
+        // The text search looks through the authors as well.
+        val text = query.ifBlank { url.queryParameter("author").orEmpty() }
         val newUrl = url.newBuilder()
+            .removeAllQueryParameters("author")
             .removeAllQueryParameters("title")
             .removeAllQueryParameters("page")
             .removeAllQueryParameters("order")
             .apply {
+                url.queryParameterNames
+                    .filter { url.queryParameter(it).isNullOrEmpty() }
+                    .forEach { removeAllQueryParameters(it) }
                 if (page > 1) {
                     addPathSegment("page")
                     addPathSegment(page.toString())
                     addPathSegment("")
                 }
-                if (query.isNotBlank()) addQueryParameter("s", query)
+                if (text.isNotBlank()) addQueryParameter("s", text)
                 if (order != null) addQueryParameter("order", order)
             }
             .build()
