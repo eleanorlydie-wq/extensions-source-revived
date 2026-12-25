@@ -33,7 +33,7 @@ class Komikucc : HttpSource() {
 
     override val client = network.client.newBuilder()
         .addInterceptor(::headersInterceptor)
-        .rateLimit(2)
+        .rateLimit(2) { it.host.endsWith(DOMAIN) }
         .build()
 
     override fun headersBuilder() = super.headersBuilder()
@@ -152,8 +152,9 @@ class Komikucc : HttpSource() {
     override fun pageListParse(response: Response): List<Page> {
         val document = response.asJsoup()
         val url = response.request.url.toString()
-        return document.select("#Baca_Komik img").mapIndexed { i, element ->
-            Page(i, url, element.attr("abs:src"))
+        // The site puts a notice about its own reader between the pages
+        return document.select("#Baca_Komik img:not([src*=/asset/img/])").mapIndexed { i, element ->
+            Page(i, url, element.attr("abs:data-src").ifEmpty { element.attr("abs:src") })
         }
     }
 
