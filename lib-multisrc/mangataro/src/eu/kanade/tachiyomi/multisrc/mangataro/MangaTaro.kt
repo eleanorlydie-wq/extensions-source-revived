@@ -273,7 +273,10 @@ abstract class MangaTaro(
         val allChapters = data.chapters.toMutableList()
         while (data.hasMore && data.chapters.isNotEmpty()) {
             val request = chapterListRequest(mangaId, url.queryParameter("group_id"), allChapters.size)
-            data = client.newCall(request).asObservableSuccess().toBlocking().first().parseAs()
+            data = client.newCall(request).execute().use {
+                if (!it.isSuccessful) throw IOException("HTTP ${it.code}")
+                it.parseAs()
+            }
             allChapters += data.chapters
         }
 
