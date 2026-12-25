@@ -135,7 +135,8 @@ class AnimeGDRClub : HttpSource() {
         document.select(chapterListSelector()).forEach { element ->
             chapters.add(
                 SChapter.create().apply {
-                    setUrlWithoutDomain(element.attr("href").replace("reader", "readerr"))
+                    // The title in the address can hold spaces and tabs
+                    setUrlWithoutDomain(element.attr("href").replace("reader", "readerr").replace(whitespaceRegex, "%20"))
                     name = element.text()
                     chapter_number = element.text().removePrefix("Capitolo ").trim().toFloatOrNull() ?: 0f
                 },
@@ -146,6 +147,8 @@ class AnimeGDRClub : HttpSource() {
     }
 
     private fun chapterListSelector() = ".capitoli_cont > a"
+
+    private val whitespaceRegex = Regex("""\s""")
 
     override fun pageListParse(response: Response): List<Page> {
         val document = response.asJsoup()
