@@ -6,6 +6,7 @@ import androidx.preference.MultiSelectListPreference
 import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.MangasPage
@@ -17,13 +18,20 @@ import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.lib.textinterceptor.TextInterceptor
 import keiyoushi.lib.textinterceptor.TextInterceptorHelper
 import keiyoushi.utils.getPreferencesLazy
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import okhttp3.Protocol
 import okhttp3.Response
 import org.jsoup.nodes.Document
 import rx.Observable
+import java.io.IOException
 import java.text.ParseException
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -37,6 +45,8 @@ class ClownCorps :
     override val supportsLatest = false
 
     override val client = network.client.newBuilder()
+        // The server is slow with several requests on one HTTP/2 connection
+        .protocols(listOf(Protocol.HTTP_1_1))
         .addInterceptor(TextInterceptor())
         .build()
 
@@ -72,11 +82,17 @@ class ClownCorps :
         val totalWebpageCount = currentPageIndicator.split(" ").last().toInt()
 
         val allChapters = getChaptersFromCache().toMutableSet()
-        // Fetch all the chapters from the website until we reached where the cache left off
-        for (webpageIndex in 1..totalWebpageCount) {
-            val pageDoc = if (webpageIndex == 1) document else fetchChapterWebpage(webpageIndex)
-            val anyChaptersWereAdded = allChapters.addAll(extractChapters(pageDoc))
-            if (!anyChaptersWereAdded) break // No new chapters were added from this webpage, so we're done
+        if (allChapters.isEmpty()) {
+            // Without a cache all the webpages are needed
+            allChapters.addAll(extractChapters(document))
+            allChapters.addAll(fetchAllChapters(2..totalWebpageCount))
+        } else {
+            // Fetch all the chapters from the website until we reached where the cache left off
+            for (webpageIndex in 1..totalWebpageCount) {
+                val webpageChapters = if (webpageIndex == 1) extractChapters(document) else fetchAllChapters(webpageIndex..webpageIndex)
+                val anyChaptersWereAdded = allChapters.addAll(webpageChapters)
+                if (!anyChaptersWereAdded) break // No new chapters were added from this webpage, so we're done
+            }
         }
 
         // Save the chapters to cache
@@ -100,9 +116,19 @@ class ClownCorps :
         return Json.decodeFromString(cachedChaps)
     }
 
-    private fun fetchChapterWebpage(webpageIndex: Int): Document {
+    /** Fetches the chapters of the given webpages in their order, three webpages at the same time (the server lets a fourth one wait). */
+    private fun fetchAllChapters(webpageIndexes: IntRange): List<SerializableChapter> = runBlocking {
+        val semaphore = Semaphore(3)
+        webpageIndexes.map { async { semaphore.withPermit { fetchChapters(it) } } }.awaitAll().flatten()
+    }
+
+    private suspend fun fetchChapters(webpageIndex: Int): List<SerializableChapter> {
         val url = "$baseUrl/comic/page/$webpageIndex/"
-        return client.newCall(GET(url, headers)).execute().asJsoup()
+        return client.newCall(GET(url, headers)).await().use {
+            // Without this, a failed webpage would leave a gap in the cached chapters
+            if (!it.isSuccessful) throw IOException("HTTP ${it.code}")
+            extractChapters(it.asJsoup())
+        }
     }
 
     private fun extractChapters(document: Document): List<SerializableChapter> {
