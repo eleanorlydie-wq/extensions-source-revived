@@ -46,6 +46,7 @@ class TruyenQQ :
     override val baseUrl by lazy { getPrefBaseUrl() }
 
     override val client: OkHttpClient = network.client.newBuilder()
+        .addInterceptor(SharedAnswerInterceptor { it.host == baseUrlHost && it.pathSegments[0] == "truyen-tranh" && "-chap-" !in it.encodedPath })
         .rateLimit(1, 2.seconds) { it.host == baseUrlHost }
         .build()
 
