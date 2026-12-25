@@ -35,7 +35,6 @@ import okio.IOException
 import org.jsoup.Jsoup
 import java.text.SimpleDateFormat
 import java.util.Locale
-import kotlin.time.Duration.Companion.seconds
 
 class Comick(
     override val lang: String,
@@ -72,7 +71,7 @@ class Comick(
             val index = networkInterceptors().indexOfFirst { it is BrotliInterceptor }
             if (index >= 0) interceptors().add(networkInterceptors().removeAt(index))
         }
-        .rateLimit(1, 2.seconds) { it.host == baseUrlHost }
+        .rateLimit(2) { it.host == baseUrlHost }
         .build()
 
     override fun popularMangaRequest(page: Int): Request {
