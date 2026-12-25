@@ -7,6 +7,7 @@ import eu.kanade.tachiyomi.extension.en.warforrayuba.dto.PageDto
 import eu.kanade.tachiyomi.extension.en.warforrayuba.dto.RoundDto
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.asObservableSuccess
+import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.MangasPage
 import eu.kanade.tachiyomi.source.model.Page
@@ -14,6 +15,12 @@ import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
 import keiyoushi.network.rateLimit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 import okhttp3.Headers
@@ -32,6 +39,7 @@ class WarForRayuba : HttpSource() {
     override val supportsLatest = false
 
     override val client = network.client.newBuilder()
+        .rateLimit(20) { it.host == "raw.githubusercontent.com" }
         .rateLimit(4)
         .build()
 
@@ -63,16 +71,21 @@ class WarForRayuba : HttpSource() {
     override fun popularMangaParse(response: Response): MangasPage {
         val files: List<GithubContentDto> = json.decodeFromString(response.body.string())
 
-        val mangas = files.filter { it.name.endsWith(".json") }.map { file ->
-            SManga.create().apply {
-                val githubData: RoundDto = json.decodeFromString(
-                    client.newCall(GET(file.download_url, headers)).execute().body.string(),
-                )
+        val limit = Semaphore(4)
+        val mangas = runBlocking(Dispatchers.IO) {
+            files.filter { it.name.endsWith(".json") }.map { file ->
+                async {
+                    val githubData: RoundDto = json.decodeFromString(
+                        limit.withPermit { client.newCall(GET(file.download_url, headers)).await().body.string() },
+                    )
 
-                title = githubData.title
-                thumbnail_url = githubData.cover
-                url = file.download_url
-            }
+                    SManga.create().apply {
+                        title = githubData.title
+                        thumbnail_url = githubData.cover
+                        url = file.download_url
+                    }
+                }
+            }.awaitAll()
         }
 
         return MangasPage(mangas, false)
