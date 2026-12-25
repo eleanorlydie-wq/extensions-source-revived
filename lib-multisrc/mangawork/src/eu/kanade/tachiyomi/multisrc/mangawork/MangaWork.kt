@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.multisrc.mangawork
 
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
+import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.MangasPage
@@ -12,6 +13,10 @@ import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.network.rateLimit
 import keiyoushi.utils.tryParse
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MultipartBody
@@ -22,6 +27,7 @@ import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.text.SimpleDateFormat
 import java.util.Locale
+import kotlin.math.ceil
 
 abstract class MangaWork(
     override val name: String,
@@ -32,8 +38,9 @@ abstract class MangaWork(
 
     override val supportsLatest = true
 
+    // Pizzariascan had no limit at all before it moved to this theme
     override val client: OkHttpClient = network.client.newBuilder()
-        .rateLimit(2)
+        .rateLimit(4)
         .build()
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
@@ -267,31 +274,37 @@ abstract class MangaWork(
 
         val postId = chapterContainer.attr("data-post-id").ifBlank { return chapters }
         val count = chapterContainer.attr("data-count").ifBlank { defaultChapterCount }
-        val requestedPages = mutableSetOf<String>()
-        var currentPage = 1
-        var nextButton = document.findNextChapterPageButton(currentPage)
+        var nextButton = document.findNextChapterPageButton(1)
+
+        // The site only tells whether there is a next page. The number of the newest chapter says how many pages
+        // to expect, those are loaded side by side; a page after the last one has no chapters.
+        val expectedPages = chapters.firstOrNull()?.let { ceil(it.chapter_number / chapters.size).toInt() } ?: 1
 
         while (true) {
             val currentButton = nextButton ?: break
-            val page = currentButton.attr("data-paged")
-                .takeIf { it.isNotBlank() && requestedPages.add(it) }
-                ?: break
-
+            val firstPage = currentButton.attr("data-paged").toInt()
+            // Three at a time: the title page is loaded at the same moment
+            val lastPage = expectedPages.coerceIn(firstPage, firstPage + 2)
             val order = currentButton.attr("data-order").ifBlank { defaultChapterOrder }
 
-            client.newCall(
-                chapterListPageRequest(
-                    referer = response.request.url.toString(),
-                    postId = postId,
-                    count = count,
-                    page = page,
-                    order = order,
-                ),
-            ).execute().use { chapterPageResponse ->
-                val chapterPageDocument = chapterPageResponse.asJsoup()
+            val chapterPageDocuments = runBlocking(Dispatchers.IO) {
+                (firstPage..lastPage).map { page ->
+                    val request = chapterListPageRequest(
+                        referer = response.request.url.toString(),
+                        postId = postId,
+                        count = count,
+                        page = page.toString(),
+                        order = order,
+                    )
+
+                    async { client.newCall(request).await().use { it.asJsoup() } }
+                }.awaitAll()
+            }
+
+            for ((index, chapterPageDocument) in chapterPageDocuments.withIndex()) {
                 chapters += chapterPageDocument.chapterElements().map(::chapterFromElement)
-                currentPage = page.toIntOrNull() ?: currentPage
-                nextButton = chapterPageDocument.findNextChapterPageButton(currentPage)
+                nextButton = chapterPageDocument.findNextChapterPageButton(firstPage + index)
+                if (nextButton == null) break
             }
         }
 
