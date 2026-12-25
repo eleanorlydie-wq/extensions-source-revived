@@ -9,11 +9,18 @@ import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
 import keiyoushi.utils.parseAs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.Response
 import rx.Observable
 import java.net.URI
+import java.util.concurrent.ConcurrentHashMap
 
 class ScanR : HttpSource() {
 
@@ -22,7 +29,7 @@ class ScanR : HttpSource() {
     val cdnUrl = "https://cdn.teamscanr.fr"
     override val lang = "fr"
     override val supportsLatest = false
-    private val seriesDataCache = mutableMapOf<String, Serie>()
+    private val seriesDataCache = ConcurrentHashMap<String, Serie>()
 
     override fun getFilterList(): FilterList = FilterList(
         TypeFilter(),
@@ -78,6 +85,8 @@ class ScanR : HttpSource() {
             return MangasPage(mangaList, false)
         }
 
+        loadSeriesData(series.values)
+
         for ((slug, filename) in series) {
             val serie = fetchSeriesData(filename)
 
@@ -119,8 +128,9 @@ class ScanR : HttpSource() {
         val chapterId = splitedPath[2]
         val serie = getSerieFromSlug(slug)
         val chapterDetails = serie.chapters[chapterId.replace("-", ".")]
-        val cubariProxy = chapterDetails!!.groups.getValue(chapterDetails.groups.keys.first())
-        return GET("https://cubari.moe$cubariProxy", headers)
+        val pageListUrl = chapterDetails!!.groups.getValue(chapterDetails.groups.keys.first())
+        // Older chapters hold a path on cubari.moe, newer ones the whole address of a file on the site's own host
+        return GET(if (pageListUrl.startsWith("/")) "https://cubari.moe$pageListUrl" else pageListUrl, headers)
     }
 
     override fun pageListParse(response: Response): List<Page> {
@@ -179,6 +189,15 @@ class ScanR : HttpSource() {
     }
 
     // Series utils
+    private fun loadSeriesData(filenames: Collection<String>) {
+        val limit = Semaphore(4)
+        runBlocking(Dispatchers.IO) {
+            filenames.map { filename ->
+                async { limit.withPermit { fetchSeriesData(filename) } }
+            }.awaitAll()
+        }
+    }
+
     private fun fetchSeriesData(filename: String, forceReload: Boolean = false): Serie {
         val cachedSerie = seriesDataCache[filename]
         if (!forceReload && cachedSerie != null) {
