@@ -4,6 +4,7 @@ import android.content.SharedPreferences
 import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.MangasPage
@@ -16,6 +17,12 @@ import keiyoushi.lib.textinterceptor.TextInterceptor
 import keiyoushi.lib.textinterceptor.TextInterceptorHelper
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -143,26 +150,40 @@ class Tapastic :
     // ============================== Chapters ==================================
 
     override fun fetchChapterList(manga: SManga): Observable<List<SChapter>> {
-        var page = 1
-        val chapters = mutableListOf<SChapter>()
-        do {
-            val url = "$baseUrl${manga.url}/episodes".toHttpUrl().newBuilder()
-                .addQueryParameter("page", (page++).toString())
-                .addQueryParameter("sort", "NEWEST")
-                .addQueryParameter("since", System.currentTimeMillis().toString())
-                .addQueryParameter("large", "true")
-                .addQueryParameter("last_access", "0")
-                .addQueryParameter("", "") // make the same request as the browser
-                .build()
-            val response = client.newCall(GET(url, headers)).execute()
-            val dto = response.parseAs<DataWrapper<ChapterListDto>>()
-            chapters += dto.data.episodes
-                .filter { it.isPaywalledVisible() && it.isScheduledVisible() }
-                .map(ChapterDto::toSChapter)
-        } while (dto.data.hasNextPage())
+        val pages = mutableListOf(client.newCall(chapterPageRequest(manga, 1)).execute().parseChapterPage())
+
+        // Three at a time: the title page is loaded at the same moment
+        val limit = Semaphore(3)
+        pages += runBlocking(Dispatchers.IO) {
+            (2..pages.first().pagination.lastPage).map { page ->
+                async { limit.withPermit { client.newCall(chapterPageRequest(manga, page)).await().parseChapterPage() } }
+            }.awaitAll()
+        }
+
+        while (pages.last().hasNextPage()) {
+            pages += client.newCall(chapterPageRequest(manga, pages.size + 1)).execute().parseChapterPage()
+        }
+
+        val chapters = pages.flatMap { it.episodes }
+            .filter { it.isPaywalledVisible() && it.isScheduledVisible() }
+            .map(ChapterDto::toSChapter)
 
         return Observable.just(chapters)
     }
+
+    private fun chapterPageRequest(manga: SManga, page: Int): Request {
+        val url = "$baseUrl${manga.url}/episodes".toHttpUrl().newBuilder()
+            .addQueryParameter("page", page.toString())
+            .addQueryParameter("sort", "NEWEST")
+            .addQueryParameter("since", System.currentTimeMillis().toString())
+            .addQueryParameter("large", "true")
+            .addQueryParameter("last_access", "0")
+            .addQueryParameter("", "") // make the same request as the browser
+            .build()
+        return GET(url, headers)
+    }
+
+    private fun Response.parseChapterPage() = parseAs<DataWrapper<ChapterListDto>>().data
 
     private fun ChapterDto.isPaywalledVisible() = showLockedChapterPref || unlocked || free
 

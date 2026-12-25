@@ -48,7 +48,12 @@ class Pagination(
     val last: Boolean = true,
     @SerialName("has_next")
     val hasNext: Boolean = false,
-)
+    private val total: Int = 0,
+    private val limit: Int = 20,
+) {
+    // 0 when the site does not tell the total
+    val lastPage: Int get() = (total + limit - 1) / limit.coerceAtLeast(1)
+}
 
 @Serializable
 class DataWrapper<T>(
