@@ -18,6 +18,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.nodes.Element
+import rx.Observable
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
@@ -31,6 +32,8 @@ class Mangahere : HttpSource() {
     override val name = "Mangahere"
 
     override val baseUrl = "https://www.mangahere.cc"
+
+    private val mobileUrl = "https://m.mangahere.cc"
 
     override val lang = "en"
 
@@ -50,8 +53,9 @@ class Mangahere : HttpSource() {
         .addNetworkInterceptor(cookieInterceptor)
         .build()
 
+    // One request per second on average, but opening a title and a chapter goes at once
     override val client: OkHttpClient = notRateLimitClient.newBuilder()
-        .rateLimit(1, 2.seconds) { it.host == baseUrlHost }
+        .rateLimit(4, 4.seconds) { it.host == baseUrlHost }
         .build()
 
     private val dateFormat = SimpleDateFormat("MMM dd,yyyy", Locale.ENGLISH)
@@ -196,7 +200,7 @@ class Mangahere : HttpSource() {
 
         // Get a chapter, check if the manga is licensed.
         val aChapterURL = chapterFromElement(document.selectFirst(chapterListSelector())!!).url
-        val aChapterDocument = client.newCall(GET("$baseUrl$aChapterURL", headers)).execute().asJsoup()
+        val aChapterDocument = notRateLimitClient.newCall(GET("$baseUrl$aChapterURL", headers)).execute().asJsoup()
         if (aChapterDocument.select("p.detail-block-content").hasText()) manga.status = SManga.LICENSED
 
         return manga
@@ -242,6 +246,16 @@ class Mangahere : HttpSource() {
 
     override fun pageListParse(response: Response): List<Page> {
         val document = response.asJsoup()
+
+        // Same notice as in the details, there is nothing to read then
+        if (document.select("p.detail-block-content").hasText()) {
+            throw Exception("Licensed: the site has removed this title")
+        }
+
+        // The mobile reader has all pictures of a chapter in one page, but lacks some titles
+        val mobilePages = runCatching { mobilePageList(response.request.url.encodedPath) }.getOrDefault(emptyList())
+        if (mobilePages.isNotEmpty()) return mobilePages
+
         val bar = document.select("script[src*=chapter_bar]")
         val quickJs = QuickJs.create()
 
@@ -276,7 +290,7 @@ class Mangahere : HttpSource() {
             val html = document.html()
             val link = document.location()
 
-            var secretKey = extractSecretKey(html, quickJs)
+            val secretKey = extractSecretKey(html, quickJs)
 
             val chapterIdStartLoc = html.indexOf("chapterid")
             val chapterId = html.substring(
@@ -290,48 +304,67 @@ class Mangahere : HttpSource() {
 
             val pageBase = link.substring(0, link.lastIndexOf("/"))
 
+            // The other addresses are asked for when their page is opened
             IntRange(1, pagesNumber).map { i ->
-                val pageLink = "$pageBase/chapterfun.ashx?cid=$chapterId&page=$i&key=$secretKey"
-
-                var responseText = ""
-
-                for (tr in 1..3) {
-                    val request = Request.Builder()
-                        .url(pageLink)
-                        .addHeader("Referer", link)
-                        .addHeader("Accept", "*/*")
-                        .addHeader("Accept-Language", "en-US,en;q=0.9")
-                        .addHeader("Connection", "keep-alive")
-                        .addHeader("Host", "www.mangahere.cc")
-                        .addHeader("User-Agent", System.getProperty("http.agent") ?: "")
-                        .addHeader("X-Requested-With", "XMLHttpRequest")
-                        .build()
-
-                    val pageResponse = notRateLimitClient.newCall(request).execute()
-                    responseText = pageResponse.body.string()
-
-                    if (responseText.isNotEmpty()) {
-                        break
-                    } else {
-                        secretKey = ""
-                    }
-                }
-
-                val deobfuscatedScript = quickJs.evaluate(responseText.removePrefix("eval")).toString()
-
-                val baseLinkStartPos = deobfuscatedScript.indexOf("pix=") + 5
-                val baseLinkEndPos = deobfuscatedScript.indexOf(";", baseLinkStartPos) - 1
-                val baseLink = deobfuscatedScript.substring(baseLinkStartPos, baseLinkEndPos)
-
-                val imageLinkStartPos = deobfuscatedScript.indexOf("pvalue=") + 9
-                val imageLinkEndPos = deobfuscatedScript.indexOf("\"", imageLinkStartPos)
-                val imageLink = deobfuscatedScript.substring(imageLinkStartPos, imageLinkEndPos)
-
-                Page(i - 1, imageUrl = "https:$baseLink$imageLink")
+                Page(i - 1, "$pageBase/chapterfun.ashx?cid=$chapterId&page=$i&key=$secretKey#$link")
+            }.onEach { page ->
+                if (page.index >= pagesNumber - 2) page.imageUrl = getDesktopImageUrl(page)
             }
         }
             .dropLastIfBroken()
             .also { quickJs.close() }
+    }
+
+    private fun mobilePageList(chapterPath: String): List<Page> {
+        val mobileHeaders = headersBuilder().set("Referer", "$mobileUrl/").build()
+        val request = GET(mobileUrl + chapterPath.replace("/manga/", "/roll_manga/"), mobileHeaders)
+        return notRateLimitClient.newCall(request).execute().asJsoup()
+            .select("#viewer img[data-original]")
+            .mapIndexed { index, img ->
+                Page(index, imageUrl = img.absUrl("data-original").substringBefore("?"))
+            }
+    }
+
+    override fun fetchImageUrl(page: Page): Observable<String> = Observable.fromCallable { getDesktopImageUrl(page) }
+
+    private fun getDesktopImageUrl(page: Page): String {
+        var pageLink = page.url.substringBefore("#")
+        val link = page.url.substringAfter("#")
+        var responseText = ""
+
+        for (tr in 1..3) {
+            val request = Request.Builder()
+                .url(pageLink)
+                .addHeader("Referer", link)
+                .addHeader("Accept", "*/*")
+                .addHeader("Accept-Language", "en-US,en;q=0.9")
+                .addHeader("Connection", "keep-alive")
+                .addHeader("Host", "www.mangahere.cc")
+                .addHeader("User-Agent", System.getProperty("http.agent") ?: "")
+                .addHeader("X-Requested-With", "XMLHttpRequest")
+                .build()
+
+            val pageResponse = notRateLimitClient.newCall(request).execute()
+            responseText = pageResponse.body.string()
+
+            if (responseText.isNotEmpty()) {
+                break
+            } else {
+                pageLink = pageLink.substringBefore("&key=") + "&key="
+            }
+        }
+
+        val deobfuscatedScript = QuickJs.create().use { it.evaluate(responseText.removePrefix("eval")).toString() }
+
+        val baseLinkStartPos = deobfuscatedScript.indexOf("pix=") + 5
+        val baseLinkEndPos = deobfuscatedScript.indexOf(";", baseLinkStartPos) - 1
+        val baseLink = deobfuscatedScript.substring(baseLinkStartPos, baseLinkEndPos)
+
+        val imageLinkStartPos = deobfuscatedScript.indexOf("pvalue=") + 9
+        val imageLinkEndPos = deobfuscatedScript.indexOf("\"", imageLinkStartPos)
+        val imageLink = deobfuscatedScript.substring(imageLinkStartPos, imageLinkEndPos)
+
+        return "https:$baseLink$imageLink"
     }
 
     private fun extractSecretKey(html: String, quickJs: QuickJs): String {
