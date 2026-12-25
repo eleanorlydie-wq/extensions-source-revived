@@ -10,6 +10,7 @@
 
 eu.kanade.tachiyomi.extension.all.ahottie  # AHottie, site closed, checked on 2026-12-24
 eu.kanade.tachiyomi.extension.all.playmatehunter  # Playmate Hunter, own galleries gone, checked on 2026-12-24
+eu.kanade.tachiyomi.extension.ar.hijala  # Hijala, site closed, checked on 2026-12-25
 eu.kanade.tachiyomi.extension.en.eightmuses  # 8Muses, site closed, checked on 2026-12-24
 eu.kanade.tachiyomi.extension.en.galaxymanga  # Galaxy Manga, domain parked, checked on 2026-12-24
 eu.kanade.tachiyomi.extension.en.hijalascans  # Hijala Scans, site closed, checked on 2026-12-24
@@ -26,6 +27,7 @@ eu.kanade.tachiyomi.extension.en.manhwanex  # ManhwaNex, site closed, domain red
 eu.kanade.tachiyomi.extension.en.nixmanga  # NixManga, site gone since July 2026, checked on 2026-12-24
 eu.kanade.tachiyomi.extension.en.readallcomicscom  # ReadAllComics, domain now shows an unrelated page, checked on 2026-12-24
 eu.kanade.tachiyomi.extension.en.readcomiconline  # ReadComicOnline, all addresses offline since July 2026, checked on 2026-12-24
+eu.kanade.tachiyomi.extension.en.rizzcomic  # Rizz Comic, site closed, checked on 2026-12-25
 eu.kanade.tachiyomi.extension.en.witchscans  # WitchScans, merged into Drake Scans, covered by that extension, checked on 2026-12-24
 eu.kanade.tachiyomi.extension.en.yaoihot  # YaoiHot, site closed, checked on 2026-12-24
 eu.kanade.tachiyomi.extension.en.yorai  # Yorai, site closed, checked on 2026-12-24
