@@ -1,7 +1,11 @@
 package eu.kanade.tachiyomi.extension.zh.xipimanhua
 
 import android.util.Base64
+import androidx.preference.ListPreference
+import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.await
+import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.MangasPage
@@ -11,13 +15,22 @@ import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
 import keiyoushi.network.rateLimit
 import keiyoushi.utils.firstInstanceOrNull
+import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.Response
 import java.math.BigInteger
 
-class XipiManhua : HttpSource() {
+class XipiManhua :
+    HttpSource(),
+    ConfigurableSource {
 
     override val name = "Xipi Manhua"
 
@@ -30,6 +43,8 @@ class XipiManhua : HttpSource() {
     override val client = network.client.newBuilder()
         .rateLimit(4) { it.host == API_HOST }
         .build()
+
+    private val preferences by getPreferencesLazy()
 
     override fun headersBuilder() = super.headersBuilder()
         .set("Referer", "$baseUrl/")
@@ -136,8 +151,12 @@ class XipiManhua : HttpSource() {
     override fun chapterListParse(response: Response): List<SChapter> {
         val mid = response.request.url.queryParameter("mid")!!
         val first = response.parseData<ChapterListDto>()
-        val rest = (2..first.totalPages).map { page ->
-            client.newCall(chapterPageRequest(mid, page)).execute().parseData<ChapterListDto>()
+        // Three at a time: the title details are loaded at the same moment
+        val limit = Semaphore(3)
+        val rest = runBlocking(Dispatchers.IO) {
+            (2..first.totalPages).map { page ->
+                async { limit.withPermit { client.newCall(chapterPageRequest(mid, page)).await().parseData<ChapterListDto>() } }
+            }.awaitAll()
         }
         return (listOf(first) + rest).flatMap { it.items }.map { it.toSChapter() }
     }
@@ -163,7 +182,8 @@ class XipiManhua : HttpSource() {
         if (images.isNotEmpty()) decoyIndex(images.size, data.orderId, data.sid)?.let { images.removeAt(it) }
 
         // Line 9 is served from the reader's "s1" image hosts
-        val imageBase = if (data.line == 9) IMAGE_URL_S1 else IMAGE_URL
+        val imageLine = preferences.getString(LINE_PREF, LINE_2)!!
+        val imageBase = IMAGE_URLS.getValue(if (data.line == 9) "${imageLine}s" else imageLine)
         return images.mapIndexed { index, path -> Page(index, imageUrl = imageBase + path) }
     }
 
@@ -193,6 +213,19 @@ class XipiManhua : HttpSource() {
         return orderId.toBigInteger().xor(key).takeIf { it >= BigInteger.ZERO && it < size.toBigInteger() }?.toInt()
     }
 
+    // ============================== Settings ==============================
+
+    override fun setupPreferenceScreen(screen: PreferenceScreen) {
+        ListPreference(screen.context).apply {
+            key = LINE_PREF
+            title = "圖片線路"
+            entries = arrayOf("線路1", "線路2")
+            entryValues = arrayOf(LINE_1, LINE_2)
+            summary = "%s"
+            setDefaultValue(LINE_2)
+        }.also(screen::addPreference)
+    }
+
     private fun decode(base64: String): String = String(Base64.decode(base64, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP))
 
     private fun encode(text: String): String = Base64.encodeToString(text.toByteArray(), Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
@@ -203,8 +236,17 @@ class XipiManhua : HttpSource() {
         private const val API_HOST = "hipapi1.s3file.top"
         private const val API_URL = "https://$API_HOST"
         private const val READER_HOST = "reader.hipmh.top"
-        private const val IMAGE_URL = "https://hip-tx-1.s3imgs.top"
-        private const val IMAGE_URL_S1 = "https://hip-tx-s1.s3imgs.top"
+        private const val LINE_PREF = "line"
+        private const val LINE_1 = "line1"
+        private const val LINE_2 = "line2"
+
+        // The two image lines of the site reader
+        private val IMAGE_URLS = mapOf(
+            LINE_1 to "https://hip-tx-1.s3imgs.top",
+            "${LINE_1}s" to "https://hip-tx-s1.s3imgs.top",
+            LINE_2 to "https://hip-cf-1.s3imgs.top",
+            "${LINE_2}s" to "https://hip-cf-s1.s3imgs.top",
+        )
         private const val ENCODED_ALPHABET = "_-9876543210abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
         private const val DECODED_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
         private val DECOY_SID_FACTOR = BigInteger.valueOf(0x9E3779B1L)
