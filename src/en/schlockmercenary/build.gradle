@@ -1,7 +1,7 @@
 ext {
     extName = 'Schlock Mercenary'
     extClass = '.Schlockmercenary'
-    extVersionCode = 2
+    extVersionCode = 3
     isNsfw = false
 }
 
