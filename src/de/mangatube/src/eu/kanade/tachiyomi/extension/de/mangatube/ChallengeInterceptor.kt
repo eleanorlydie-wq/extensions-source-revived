@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.extension.de.mangatube
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import keiyoushi.utils.parseAs
+import kotlinx.serialization.SerializationException
 import okhttp3.CookieJar
 import okhttp3.Headers
 import okhttp3.HttpUrl
@@ -65,7 +66,11 @@ class ChallengeInterceptor(
     private fun solveChallenge(body: String) {
         val challengeStr = CHALLENGE_REGEX.find(body)?.groupValues?.getOrNull(1)
             ?: throw IOException("Challenge payload not found")
-        val challenge = challengeStr.parseAs<Challenge>()
+        val challenge = try {
+            challengeStr.parseAs<Challenge>()
+        } catch (_: SerializationException) {
+            throw IOException("Manga Tube is checking the browser. Opening the site in WebView may help")
+        }
         val solution = solve(challenge.arg1, challenge.arg2, challenge.arg3)
         val challengeHeaders = headers.newBuilder()
             .add("Content-Type", "application/x-www-form-urlencoded")
