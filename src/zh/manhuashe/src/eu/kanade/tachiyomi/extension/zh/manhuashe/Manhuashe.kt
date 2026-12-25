@@ -19,6 +19,10 @@ class Manhuashe : HttpSource() {
     override val supportsLatest: Boolean = true
     override val baseUrl = "https://www.311s.com"
 
+    // The picture hosts refuse requests without the site as referer
+    override fun headersBuilder() = super.headersBuilder()
+        .add("Referer", "$baseUrl/")
+
     // Popular
 
     override fun popularMangaRequest(page: Int) = GET("$baseUrl/category/order/hits/page/$page", headers)
