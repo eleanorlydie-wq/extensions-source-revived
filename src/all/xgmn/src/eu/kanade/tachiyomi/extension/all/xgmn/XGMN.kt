@@ -41,6 +41,7 @@ class XGMN : HttpSource() {
         .build()
 
     companion object {
+        const val PAGE_SELECTOR = ".article-content p > img"
         val ID_REGEX = Regex("\\d+(?=\\.html)")
         val PAGE_SIZE_REGEX = Regex("\\d+(?=P)")
         val DATE_FORMAT = SimpleDateFormat("yyyy.MM.dd", Locale.CHINA)
@@ -147,7 +148,7 @@ class XGMN : HttpSource() {
     override fun pageListParse(response: Response) = response.asJsoup().let { doc ->
         val prefix = doc.selectFirst(".current")!!.absUrl("href").substringBeforeLast(".html")
         val total = PAGE_SIZE_REGEX.find(doc.selectFirst(".article-title")!!.text())!!.value
-        val size = doc.select(".article-content p > img").size
+        val size = doc.select(PAGE_SELECTOR).size
         List(total.toInt()) {
             Page(
                 it,
@@ -165,10 +166,11 @@ class XGMN : HttpSource() {
         .build()
 
     override fun imageUrlParse(response: Response): String {
-        val seq = response.request.tag(String::class.java)!!
+        val seq = response.request.tag(String::class.java)!!.toInt()
+        // Same selector as the page list. Jsoup's XPath search doesn't work on Android.
         val url = response.asJsoup()
-            .selectXpath("//*[contains(@class,'article-content')]/p[@*[contains(.,'center')]]/img[position()=$seq]")
-            .first() ?: throw Exception("没找到图片")
+            .select(PAGE_SELECTOR)
+            .getOrNull(seq - 1) ?: throw Exception("没找到图片")
         return "$baseUrl/${getUrlWithoutDomain(url.absUrl("src"))}"
     }
 }
