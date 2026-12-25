@@ -6,7 +6,6 @@ import keiyoushi.utils.tryParse
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonNames
-import okhttp3.HttpUrl.Companion.toHttpUrl
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
@@ -76,7 +75,7 @@ class Node(
     fun toSManga(): SManga = SManga.create().apply {
         url = id
         title = this@Node.title
-        thumbnail_url = coverImage?.url?.toHttpUrl()?.pathSegments?.last()
+        thumbnail_url = coverImage?.url?.replace("{height}", "640")?.replace("{width}", "480")
         description = this@Node.description
         status = if (isCompleted == true) SManga.COMPLETED else SManga.ONGOING
         author = user?.displayName

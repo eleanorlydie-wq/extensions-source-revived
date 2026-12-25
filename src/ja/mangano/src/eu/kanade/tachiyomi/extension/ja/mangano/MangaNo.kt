@@ -188,6 +188,11 @@ class MangaNo :
 
     @Synchronized
     private fun getToken(): String {
+        if (bearerToken == null) {
+            bearerToken = preferences.getString(TOKEN, null)
+            tokenExpiration = preferences.getLong(EXPIRES, 0L)
+        }
+
         if (bearerToken != null && System.currentTimeMillis() < tokenExpiration) {
             return bearerToken!!
         }
