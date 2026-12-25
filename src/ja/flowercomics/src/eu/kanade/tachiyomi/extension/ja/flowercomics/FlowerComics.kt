@@ -31,6 +31,8 @@ class FlowerComics :
 
     private val preferences: SharedPreferences by getPreferencesLazy()
     private val jst = TimeZone.getTimeZone("Asia/Tokyo")
+
+    // Requests with this header need the "_rsc" parameter, the site redirects them otherwise
     private val rscHeaders = headersBuilder()
         .set("rsc", "1")
         .build()
@@ -39,7 +41,7 @@ class FlowerComics :
         .addInterceptor(ImageInterceptor())
         .build()
 
-    override fun popularMangaRequest(page: Int): Request = GET("$baseUrl/ranking", rscHeaders)
+    override fun popularMangaRequest(page: Int): Request = GET("$baseUrl/ranking?_rsc", rscHeaders)
 
     override fun popularMangaParse(response: Response): MangasPage {
         val data = response.extractNextJs<List<RankingBlock>>()
@@ -47,7 +49,7 @@ class FlowerComics :
         return MangasPage(mangas, false)
     }
 
-    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/rensai", rscHeaders)
+    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/rensai?_rsc", rscHeaders)
 
     override fun latestUpdatesParse(response: Response): MangasPage {
         val data = response.extractNextJs<LatestData>()
@@ -69,7 +71,7 @@ class FlowerComics :
         val filter = filters.firstInstance<CategoryFilter>()
         return when (filter.type) {
             "day" -> {
-                val url = "$baseUrl/rensai".toHttpUrl().newBuilder()
+                val url = "$baseUrl/rensai?_rsc".toHttpUrl().newBuilder()
                     .fragment(filter.value)
                     .build()
                 GET(url, rscHeaders).newBuilder().tag(filter.type).build()
@@ -123,7 +125,7 @@ class FlowerComics :
         }
     }
 
-    override fun chapterListRequest(manga: SManga): Request = GET("$baseUrl/title/${manga.url}", rscHeaders)
+    override fun chapterListRequest(manga: SManga): Request = GET("$baseUrl/title/${manga.url}?_rsc", rscHeaders)
 
     override fun chapterListParse(response: Response): List<SChapter> {
         val data = response.extractNextJs<EntryChapters>()
@@ -134,7 +136,9 @@ class FlowerComics :
             .map { it.toSChapter() }
     }
 
-    override fun pageListRequest(chapter: SChapter): Request = GET("$baseUrl/chapter/${chapter.url}/viewer", rscHeaders)
+    override fun pageListRequest(chapter: SChapter): Request = GET("$baseUrl/chapter/${chapter.url}/viewer?_rsc", rscHeaders)
+
+    override fun getChapterUrl(chapter: SChapter): String = "$baseUrl/chapter/${chapter.url}/viewer"
 
     override fun pageListParse(response: Response): List<Page> {
         val data = response.extractNextJs<List<PageEntry>>() ?: throw Exception("Log in via WebView and rent or purchase this chapter.")
