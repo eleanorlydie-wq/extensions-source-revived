@@ -56,7 +56,7 @@ class Tappytoon(override val lang: String) : HttpSource() {
     private val json by injectLazy<Json>()
 
     private val apiHeaders by lazy {
-        val res = client.newCall(GET(baseUrl, headers)).execute()
+        val res = client.newCall(GET("$baseUrl/comics/discover", headers)).execute()
         val data = res.asJsoup().getElementById("__NEXT_DATA__")!!
         val obj = json.parseToJsonElement(data.data())
             .jsonObject["props"]!!.jsonObject["initialState"]!!
