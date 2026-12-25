@@ -17,6 +17,7 @@ import rx.Observable
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
+import kotlin.time.Duration.Companion.minutes
 
 class Twatt : HttpSource() {
 
@@ -30,6 +31,8 @@ class Twatt : HttpSource() {
 
     override val client: OkHttpClient = super.client.newBuilder()
         .addInterceptor(DataImageInterceptor())
+        // The site needs more than 30 seconds before it starts to send some chapters.
+        .readTimeout(2.minutes)
         .build()
 
     override fun headersBuilder() = super.headersBuilder()
