@@ -1,7 +1,7 @@
 ext {
     extName = 'Team X'
     extClass = '.TeamX'
-    extVersionCode = 30
+    extVersionCode = 31
     isNsfw = false
 }
 

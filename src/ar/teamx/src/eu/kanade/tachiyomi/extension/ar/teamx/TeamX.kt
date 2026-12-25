@@ -4,6 +4,7 @@ import android.content.SharedPreferences
 import android.widget.Toast
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.asObservableSuccess
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
@@ -15,11 +16,14 @@ import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.network.rateLimit
 import keiyoushi.utils.getPreferencesLazy
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.nodes.Document
-import org.jsoup.nodes.Element
 import rx.Observable
 import kotlin.time.Duration.Companion.seconds
 
@@ -28,7 +32,7 @@ class TeamX :
     ConfigurableSource {
     override val name = "Team X"
 
-    private val defaultBaseUrl = "https://olympustaff.com"
+    private val defaultBaseUrl = "https://fareeqx.com"
 
     override val baseUrl by lazy { getPrefBaseUrl() }
 
@@ -134,7 +138,7 @@ class TeamX :
         val baseHost = baseUrl.toHttpUrl().host
         val seriesUrl = query.toHttpUrl()
 
-        if (seriesUrl.host != baseHost) throw Exception("Unsupported URL")
+        if (seriesUrl.host != baseHost && seriesUrl.host != OLD_HOST) throw Exception("Unsupported URL")
         val segment =
             seriesUrl.pathSegments
                 .getOrNull(1)
@@ -162,8 +166,9 @@ class TeamX :
         query: String,
         filters: FilterList,
     ): Request = if (query.isNotBlank()) {
-        val url = "$baseUrl/ajax/search".toHttpUrl().newBuilder()
+        val url = "$baseUrl/search".toHttpUrl().newBuilder()
         url.addQueryParameter("keyword", query)
+        if (page > 1) url.addQueryParameter("page", page.toString())
         GET(url.build(), headers)
     } else {
         val url = "$baseUrl/series".toHttpUrl().newBuilder()
@@ -186,7 +191,7 @@ class TeamX :
         GET(url.build(), headers)
     }
 
-    private val searchMangaSelector = "a.items-center, " + popularMangaSelector
+    private val searchMangaSelector = "div.tx-grid a.tx-card"
 
     override fun searchMangaParse(response: Response): MangasPage = if ("series" in response.request.url.pathSegments) {
         popularMangaParse(response)
@@ -194,12 +199,12 @@ class TeamX :
         val document = response.asJsoup()
         val mangas = document.select(searchMangaSelector).map { element ->
             SManga.create().apply {
-                title = element.selectFirst("h4")!!.text()
+                title = element.selectFirst("h3")!!.text()
                 thumbnail_url = element.selectFirst("img")?.absUrl("src")
                 setUrlWithoutDomain(element.absUrl("href"))
             }
         }
-        MangasPage(mangas, false)
+        MangasPage(mangas, document.selectFirst(".tx-pager > a.tx-pager-btn:last-child") != null)
     }
 
     private fun fetchFiltersIfNeeded(document: Document) {
@@ -289,26 +294,20 @@ class TeamX :
     // Chapters
 
     override fun chapterListParse(response: Response): List<SChapter> {
-        val allElements = mutableListOf<Element>()
-        var document = response.asJsoup()
+        val document = response.asJsoup()
+        val lastPage = document.select("ul.pagination a.page-link").mapNotNull { it.text().toIntOrNull() }.maxOrNull() ?: 1
 
-        while (true) {
-            val pageChapters = document.select("div.chapter-card")
-            if (pageChapters.isEmpty()) {
-                break
+        val otherPages = runBlocking {
+            (2..lastPage).chunked(4).flatMap { pages ->
+                pages.map { page ->
+                    async(Dispatchers.IO) {
+                        client.newCall(GET("${document.location()}?page=$page", headers)).asObservableSuccess().toBlocking().first().asJsoup()
+                    }
+                }.awaitAll()
             }
-
-            allElements += pageChapters
-
-            val hasNextPage = document.select(nextPageSelector).isNotEmpty()
-            if (!hasNextPage) {
-                break
-            }
-
-            val nextUrl = document.select(nextPageSelector).attr("href")
-
-            document = client.newCall(GET(nextUrl, headers)).execute().asJsoup()
         }
+
+        val allElements = (listOf(document) + otherPages).flatMap { it.select("div.chapter-card") }
 
         return allElements.mapNotNull { element ->
             if (element.selectFirst("span.locked") != null) return@mapNotNull null
@@ -366,6 +365,7 @@ class TeamX :
     override fun imageUrlParse(response: Response): String = throw UnsupportedOperationException()
 
     companion object {
+        private const val OLD_HOST = "olympustaff.com" // redirects to the current address
         private const val RESTART_APP = ".لتطبيق الإعدادات الجديدة أعد تشغيل التطبيق"
         private const val BASE_URL_PREF_TITLE = "تعديل الرابط"
         private const val BASE_URL_PREF = "overrideBaseUrl"
