@@ -3,7 +3,7 @@ ext {
     extClass = '.ScanReader'
     themePkg = 'scanreader'
     baseUrl = 'https://scanreader.net'
-    overrideVersionCode = 0
+    overrideVersionCode = 1
     isNsfw = false
 }
 
