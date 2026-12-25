@@ -8,10 +8,17 @@ import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.util.asJsoup
+import keiyoushi.utils.parseAs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.Serializable
 import okhttp3.Request
 import okhttp3.Response
-import org.jsoup.nodes.Document
+import org.jsoup.parser.Parser
 import rx.Observable
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -53,46 +60,58 @@ class DarkScience : HttpSource() {
     override fun fetchChapterList(manga: SManga): Observable<List<SChapter>> {
         val chapters = mutableListOf<SChapter>()
 
-        var archivePage: Document? = client.newCall(GET(baseUrl + manga.url, headers))
-            .execute().asJsoup()
-
         var chLast = 0.0F
 
-        while (archivePage != null) {
-            val nextArchivePageUrl = archivePage.selectFirst("""#nav-below .nav-previous > a""")
-                ?.attr("href")
-            val nextArchivePage = if (nextArchivePageUrl != null) {
-                client.newCall(GET(nextArchivePageUrl, headers)).execute().asJsoup()
-            } else {
-                null
-            }
+        fetchPosts().forEach {
+            val chTitle = Parser.unescapeEntities(it.title.rendered, false).trim()
+            val chNum = chapterNumberRegex.find(chTitle)
+                ?.groupValues?.getOrNull(1)?.toFloatOrNull()
+                ?: (chLast + 0.01F)
 
-            archivePage.select("""#content article header > h2 > a""").forEach {
-                val chTitle = it.text()
-                val chLink = it.attr("href")
-                val chNum = chapterNumberRegex.find(chTitle)
-                    ?.groupValues?.getOrNull(1)?.toFloatOrNull()
-                    ?: (chLast + 0.01F)
+            chapters.add(
+                SChapter.create().apply {
+                    name = chTitle
+                    chapter_number = chNum
+                    date_upload = getDate(it.link)
+                    setUrlWithoutDomain(it.link)
+                },
+            )
 
-                chapters.add(
-                    SChapter.create().apply {
-                        name = chTitle
-                        chapter_number = chNum
-                        date_upload = getDate(chLink)
-                        setUrlWithoutDomain(chLink)
-                    },
-                )
-
-                // This is a hack to make the app not think there’s missing chapters after
-                // a title page.
-                chLast = chNum
-            }
-
-            archivePage = nextArchivePage
+            // This is a hack to make the app not think there’s missing chapters after
+            // a title page.
+            chLast = chNum
         }
 
         return Observable.just(chapters)
     }
+
+    /** All posts of the comic, newest first. */
+    private fun fetchPosts(): List<PostDto> = runBlocking {
+        // There are more than 100 comic pages, so the second hundred is always needed
+        val firstResponses = (1..2).map { async(Dispatchers.IO) { fetchPostsPage(it) } }.awaitAll()
+        val lastPage = firstResponses.first().header("X-WP-TotalPages")!!.toInt()
+
+        val otherResponses = (3..lastPage).chunked(4).flatMap { pages ->
+            pages.map { async(Dispatchers.IO) { fetchPostsPage(it) } }.awaitAll()
+        }
+
+        (firstResponses + otherResponses).flatMap { it.parseAs<List<PostDto>>() }
+    }
+
+    private fun fetchPostsPage(page: Int): Response = client.newCall(
+        GET("$baseUrl/wp-json/wp/v2/posts?categories=$CATEGORY_ID&per_page=100&page=$page&_fields=link,title", headers),
+    ).execute().also {
+        if (!it.isSuccessful) {
+            it.close()
+            throw IOException("HTTP ${it.code}")
+        }
+    }
+
+    @Serializable
+    class PostDto(val link: String, val title: TitleDto)
+
+    @Serializable
+    class TitleDto(val rendered: String)
 
     private fun getDate(url: String): Long = try {
         dateFormat.parse(
@@ -125,4 +144,9 @@ class DarkScience : HttpSource() {
     private val dateFormat = SimpleDateFormat("yyyy/MM/dd", Locale.US)
     private val chapterDateRegex = """/(\d\d\d\d/\d\d/\d\d)/""".toRegex()
     private val chapterNumberRegex = """Dark Science #(\d+)""".toRegex()
+
+    companion object {
+        /** Id of the category "darkscience" */
+        private const val CATEGORY_ID = 49
+    }
 }
