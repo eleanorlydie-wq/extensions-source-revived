@@ -62,7 +62,6 @@ class MH1234 : HttpSource() {
             addPathSegment("search")
             addPathSegment(query)
             if (page > 1) {
-                addPathSegment("page")
                 addPathSegment(page.toString())
             }
         }.build()
@@ -74,10 +73,15 @@ class MH1234 : HttpSource() {
 
         val url = baseUrl.toHttpUrl().newBuilder().apply {
             addPathSegment("category")
-            addPathSegment("tags")
-            addPathSegment(genre)
-            addPathSegment("finish")
-            addPathSegment(status)
+            // The site shows an empty list for "tags/0"
+            if (genre != "0") {
+                addPathSegment("tags")
+                addPathSegment(genre)
+            }
+            if (status != "0") {
+                addPathSegment("finish")
+                addPathSegment(status)
+            }
             addPathSegment("order")
             addPathSegment(sort)
             if (page > 1) {
@@ -94,8 +98,12 @@ class MH1234 : HttpSource() {
 
     private fun mangaListParse(response: Response): MangasPage {
         val document = response.asJsoup()
+        // The search page also shows random titles below the results
+        document.select(RECOMMENDED_SELECTOR).remove()
         val mangas = document.select(MANGA_LIST_SELECTOR).map { mangaFromElement(it) }
-        val hasNextPage = document.selectFirst(NEXT_PAGE_SELECTOR) != null
+        // The next page link is always there, on the last page it leads to the page itself
+        val currentPage = document.selectFirst(CURRENT_PAGE_SELECTOR)?.attr("href")
+        val hasNextPage = document.selectFirst(NEXT_PAGE_SELECTOR)?.attr("href").let { it != null && it != currentPage }
         return MangasPage(mangas, hasNextPage)
     }
 
@@ -173,7 +181,9 @@ class MH1234 : HttpSource() {
 
     companion object {
         private const val MANGA_LIST_SELECTOR = ".comic-card"
+        private const val RECOMMENDED_SELECTOR = "section.comic-section:has(h2:contains(推荐漫画))"
         private val READER_REDIRECT_REGEX = Regex("""location\.replace\("([^"]+)"\)""")
+        private const val CURRENT_PAGE_SELECTOR = ".pagination-wrapper a.on"
         private const val NEXT_PAGE_SELECTOR = ".pagination-wrapper a:contains(下一页), .pagination-wrapper a:contains(>)"
     }
 }
