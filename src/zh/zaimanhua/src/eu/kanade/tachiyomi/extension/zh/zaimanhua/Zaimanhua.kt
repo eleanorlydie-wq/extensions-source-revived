@@ -63,7 +63,8 @@ class Zaimanhua :
         .addInterceptor(::authIntercept)
         .addInterceptor(::imageRetryInterceptor)
         .addInterceptor(CommentsInterceptor)
-        .rateLimit(5)
+        .rateLimit(5) { it.host != "images.zaimanhua.com" }
+        .rateLimit(10)
         .build()
 
     private fun authIntercept(chain: Interceptor.Chain): Response {
