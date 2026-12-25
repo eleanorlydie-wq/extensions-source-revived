@@ -3,7 +3,7 @@ ext {
     extClass = '.Utsukushii'
     themePkg = 'mmrcms'
     baseUrl = 'https://utsukushii-bg.com'
-    overrideVersionCode = 1
+    overrideVersionCode = 2
     isNsfw = false
 }
 

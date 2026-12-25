@@ -5,5 +5,5 @@ import eu.kanade.tachiyomi.network.GET
 import okhttp3.Request
 
 class Utsukushii : MMRCMS("Utsukushii", "https://utsukushii-bg.com", "bg") {
-    override fun popularMangaRequest(page: Int): Request = GET("$baseUrl/manga-list", headers)
+    override fun popularMangaRequest(page: Int): Request = GET("$baseUrl/manga-list?page=$page", headers)
 }
