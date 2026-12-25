@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.extension.en.kunmangaonline
 
 import eu.kanade.tachiyomi.multisrc.madara.Madara
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.MangasPage
@@ -13,12 +14,16 @@ import keiyoushi.network.rateLimit
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.tryParse
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.Response
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
+import kotlin.time.Duration.Companion.seconds
 
 class KunMangaOnline :
     Madara(
@@ -29,6 +34,8 @@ class KunMangaOnline :
     private val baseUrlHost by lazy { baseUrl.toHttpUrl().host }
 
     override val client = network.client.newBuilder()
+        // Same pace as below, but the chapter list may be loaded in one go
+        .rateLimit(20, 10.seconds) { it.host == baseUrlHost && it.encodedPath.startsWith("/api/") }
         .rateLimit(2) { it.host == baseUrlHost }
         .build()
 
@@ -144,27 +151,23 @@ class KunMangaOnline :
     // Chapters
 
     override fun fetchChapterList(manga: SManga): rx.Observable<List<SChapter>> = rx.Observable.fromCallable {
-        val allChapters = mutableListOf<SChapter>()
-
         val slug = "$baseUrl${manga.url}".toHttpUrl().pathSegments.getOrNull(1) ?: return@fromCallable emptyList()
 
-        var currentPage = 1
-        var lastPage = 1
-
-        do {
-            val apiUrl = "$baseUrl/api/comics/$slug/chapters?page=$currentPage&per_page=$CHAPTERS_PER_PAGE&order=desc"
-            val response = client.newCall(GET(apiUrl, apiHeaders)).execute()
-            val data = response.parseAs<ChapterListResponse>().data
-
-            lastPage = data.lastPage
-            data.chapters.forEach { chapter ->
-                allChapters.add(chapter.toSChapter(slug) { apiDateFormat.tryParse(it?.substringBefore(".")) })
+        val chapters = runBlocking {
+            val firstPage = chapterPage(slug, 1)
+            firstPage.chapters + (2..firstPage.lastPage).chunked(4).flatMap { pages ->
+                pages.map { async { chapterPage(slug, it) } }.awaitAll().flatMap { it.chapters }
             }
+        }
 
-            currentPage++
-        } while (currentPage <= lastPage)
+        chapters.map { chapter ->
+            chapter.toSChapter(slug) { apiDateFormat.tryParse(it?.substringBefore(".")) }
+        }
+    }
 
-        allChapters
+    private suspend fun chapterPage(slug: String, page: Int): ChapterData {
+        val apiUrl = "$baseUrl/api/comics/$slug/chapters?page=$page&per_page=$CHAPTERS_PER_PAGE&order=desc"
+        return client.newCall(GET(apiUrl, apiHeaders)).await().parseAs<ChapterListResponse>().data
     }
 
     override fun chapterListRequest(manga: SManga): Request = throw UnsupportedOperationException()
@@ -211,6 +214,6 @@ class KunMangaOnline :
 
     companion object {
         private const val POSTS_PER_PAGE = 20
-        private const val CHAPTERS_PER_PAGE = 50
+        private const val CHAPTERS_PER_PAGE = 100
     }
 }
