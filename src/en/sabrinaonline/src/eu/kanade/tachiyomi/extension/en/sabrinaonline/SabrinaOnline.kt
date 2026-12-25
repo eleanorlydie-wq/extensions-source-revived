@@ -109,14 +109,14 @@ class SabrinaOnline : HttpSource() {
                 Page(index, imageUrl = href)
             } else {
                 val src = img.absUrl("src").ifEmpty { img.attr("src") }
-                Page(index, src)
+                Page(index, imageUrl = src)
             }
         }
     }
 
     override fun imageUrlParse(response: Response): String = throw UnsupportedOperationException()
 
-    override fun fetchSearchManga(page: Int, query: String, filters: FilterList): Observable<MangasPage> = Observable.just(MangasPage(emptyList(), false))
+    override fun fetchSearchManga(page: Int, query: String, filters: FilterList): Observable<MangasPage> = Observable.just(MangasPage(listOf(manga()).filter { it.title.contains(query.trim(), ignoreCase = true) }, false))
 
     override fun searchMangaRequest(page: Int, query: String, filters: FilterList): Request = throw UnsupportedOperationException()
 
