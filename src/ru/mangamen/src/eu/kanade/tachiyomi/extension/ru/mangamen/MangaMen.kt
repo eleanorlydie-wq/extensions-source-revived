@@ -29,7 +29,8 @@ class MangaMen : HttpSource() {
     override val supportsLatest = true
 
     override val client = network.client.newBuilder()
-        .rateLimit(2)
+        .rateLimit(2) { it.host == "mangamen.com" }
+        .rateLimit(10)
         .build()
 
     override fun headersBuilder() = super.headersBuilder()

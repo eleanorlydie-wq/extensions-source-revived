@@ -1,7 +1,7 @@
 ext {
     extName = 'MangaMen'
     extClass = '.MangaMen'
-    extVersionCode = 2
+    extVersionCode = 3
     isNsfw = false
 }
 
