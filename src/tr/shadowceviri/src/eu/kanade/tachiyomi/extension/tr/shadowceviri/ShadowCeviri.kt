@@ -1,6 +1,8 @@
 package eu.kanade.tachiyomi.extension.tr.shadowceviri
 
 import eu.kanade.tachiyomi.multisrc.zeistmanga.ZeistManga
+import eu.kanade.tachiyomi.source.model.MangasPage
+import okhttp3.Response
 
 class ShadowCeviri : ZeistManga("Shadow Çeviri", "https://shadowceviri.blogspot.com", "tr") {
 
@@ -11,6 +13,11 @@ class ShadowCeviri : ZeistManga("Shadow Çeviri", "https://shadowceviri.blogspot
     override val popularMangaSelector = "div.PopularPosts.current article"
     override val popularMangaSelectorTitle = "h3.post-title > a"
     override val popularMangaSelectorUrl = "h3.post-title > a"
+
+    // The widget links some covers in full size (over 1 MB), the other lists use a width of 600.
+    override fun popularMangaParse(response: Response): MangasPage = super.popularMangaParse(response).apply {
+        mangas.forEach { it.thumbnail_url = it.thumbnail_url?.replace("/s1600/", "/w600/") }
+    }
 
     // ============================== Details ===============================
     override val mangaDetailsSelectorGenres = ".y6x11p a[rel=tag]"
