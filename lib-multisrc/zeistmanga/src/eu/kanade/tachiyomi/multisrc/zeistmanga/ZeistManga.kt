@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.multisrc.zeistmanga
 
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.MangasPage
@@ -10,6 +11,12 @@ import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.utils.tryParse
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.Json
 import okhttp3.Headers
 import okhttp3.HttpUrl
@@ -198,13 +205,26 @@ abstract class ZeistManga(
 
     protected open val chapterCategory: String = "Chapter"
 
-    private fun fetchChapter(url: String, startIndex: Int): ZeistMangaDto {
+    private suspend fun fetchChapter(url: String, startIndex: Int, maxResults: Int = MAX_CHAPTER_RESULTS): ZeistMangaDto {
         val paginationUrl = url.toHttpUrl().newBuilder()
             .setQueryParameter("start-index", startIndex.toString())
-            .setQueryParameter("max-results", MAX_CHAPTER_RESULTS.toString()).build().toString()
+            .setQueryParameter("max-results", maxResults.toString()).build().toString()
 
-        val res = client.newCall(GET(paginationUrl, headers)).execute()
+        val res = client.newCall(GET(paginationUrl, headers)).await()
         return json.decodeFromString<ZeistMangaDto>(res.body.string())
+    }
+
+    // An answer can hold fewer entries than asked for
+    private suspend fun fetchChapterRange(url: String, range: IntRange): List<ZeistMangaEntryDto> {
+        val rangeEntries = mutableListOf<ZeistMangaEntryDto>()
+        while (range.first + rangeEntries.size <= range.last) {
+            val startIndex = range.first + rangeEntries.size
+            val entries = fetchChapter(url, startIndex, range.last - startIndex + 1).feed?.entry
+                ?: throw Exception("Failed to parse from chapter API")
+            if (entries.isEmpty()) break
+            rangeEntries.addAll(entries)
+        }
+        return rangeEntries
     }
 
     protected open val dateFormat: SimpleDateFormat by lazy {
@@ -218,22 +238,30 @@ abstract class ZeistManga(
     override fun chapterListParse(response: Response): List<SChapter> {
         val document = response.asJsoup()
         val allEntries = mutableListOf<ZeistMangaEntryDto>()
-        val url = getChapterFeedUrl(document)
+        // The summary feed has the same entries without the posts themselves
+        val url = getChapterFeedUrl(document).replace("/feeds/posts/default/", "/feeds/posts/summary/")
 
-        var startIndex = 1
-        do {
-            val result = fetchChapter(url, startIndex)
+        runBlocking(Dispatchers.IO) {
+            val result = fetchChapter(url, 1)
             val entries = result.feed?.entry ?: throw Exception("Failed to parse from chapter API")
-            if (entries.isEmpty()) break
-
             allEntries.addAll(entries)
-            startIndex += entries.size
 
             val totalResults = (
                 result.totalResults?.t
                     ?: result.feed.totalResults?.t
                 )?.toIntOrNull() ?: MAX_CHAPTER_RESULTS
-        } while (allEntries.size < totalResults)
+
+            if (entries.isNotEmpty()) {
+                // Three at a time: the title page is loaded at the same moment
+                val limit = Semaphore(3)
+                val rangeSize = entries.size.coerceAtLeast(50)
+                (entries.size + 1..totalResults step rangeSize)
+                    .map { start -> start..minOf(start + rangeSize - 1, totalResults) }
+                    .map { range -> async { limit.withPermit { fetchChapterRange(url, range) } } }
+                    .awaitAll()
+                    .forEach(allEntries::addAll)
+            }
+        }
 
         return allEntries
             .filter { it.category.orEmpty().any { cat -> cat.term == chapterCategory } }
