@@ -67,7 +67,7 @@ class OnePunchManOnline : HttpSource() {
             setUrlWithoutDomain(element.attr("abs:href"))
             name = element.text()
         }
-    }
+    }.distinctBy { it.url } // the newest ones stand a second time at the end of the page
 
     // =============================== Pages ================================
     override fun pageListParse(response: Response): List<Page> {
@@ -79,10 +79,14 @@ class OnePunchManOnline : HttpSource() {
                     .ifEmpty { img.attr("abs:src") }
             }
             .filter { it.startsWith("http") }
+            // The site changes its number (w10, w21) and the old addresses of its own pictures stop working.
+            .map { it.replace(oldAddressRegex, baseUrl) }
             .mapIndexed { index, imageUrl ->
                 Page(index, imageUrl = imageUrl)
             }
     }
 
     override fun imageUrlParse(response: Response) = throw UnsupportedOperationException()
+
+    private val oldAddressRegex = Regex("""^https?://w\d+\.1punchman\.com""")
 }

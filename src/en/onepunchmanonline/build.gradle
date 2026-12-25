@@ -1,7 +1,7 @@
 ext {
     extName = 'One Punch Man Online'
     extClass = '.OnePunchManOnline'
-    extVersionCode = 4
+    extVersionCode = 5
     isNsfw = false
 }
 
