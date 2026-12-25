@@ -3,7 +3,7 @@ ext {
     extClass = '.JuinJutsuTeamReader'
     themePkg = 'foolslide'
     baseUrl = 'https://www.juinjutsureader.ovh'
-    overrideVersionCode = 0
+    overrideVersionCode = 1
     isNsfw = false
 }
 
