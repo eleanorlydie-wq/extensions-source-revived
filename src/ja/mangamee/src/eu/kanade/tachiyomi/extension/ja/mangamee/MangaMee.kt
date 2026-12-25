@@ -28,6 +28,8 @@ class MangaMee :
 
     private val apiUrl = "https://prod2-android.$domain/web/v1"
     private val preferences by getPreferencesLazy()
+
+    // Requests with this header are redirected to the same address with "?_rsc", so it is added right away.
     private val rscHeaders = headersBuilder()
         .set("rsc", "1")
         .build()
@@ -36,7 +38,7 @@ class MangaMee :
         .addInterceptor(ImageInterceptor())
         .build()
 
-    override fun popularMangaRequest(page: Int): Request = GET("$baseUrl/title-list/ranking", rscHeaders)
+    override fun popularMangaRequest(page: Int): Request = GET("$baseUrl/title-list/ranking?_rsc", rscHeaders)
 
     override fun popularMangaParse(response: Response): MangasPage {
         val result = response.extractNextJs<RankingResponse>()
@@ -44,7 +46,7 @@ class MangaMee :
         return MangasPage(mangas, false)
     }
 
-    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/title-list/todaysupdate", rscHeaders)
+    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/title-list/todaysupdate?_rsc", rscHeaders)
 
     override fun latestUpdatesParse(response: Response): MangasPage {
         val result = response.extractNextJs<LatestResponse>()
@@ -55,6 +57,7 @@ class MangaMee :
     override fun searchMangaRequest(page: Int, query: String, filters: FilterList): Request {
         val url = "$baseUrl/search-result/keyword".toHttpUrl().newBuilder()
             .addPathSegment(query)
+            .query("_rsc")
             .build()
         return GET(url, rscHeaders)
     }
@@ -76,7 +79,7 @@ class MangaMee :
 
     override fun getMangaUrl(manga: SManga): String = "$baseUrl/detail/${manga.url}"
 
-    override fun chapterListRequest(manga: SManga): Request = GET("$baseUrl/all-episodes/${manga.url}", rscHeaders)
+    override fun chapterListRequest(manga: SManga): Request = GET("$baseUrl/all-episodes/${manga.url}?_rsc", rscHeaders)
 
     override fun chapterListParse(response: Response): List<SChapter> {
         val hideLocked = preferences.getBoolean(HIDE_LOCKED_PREF_KEY, false)
