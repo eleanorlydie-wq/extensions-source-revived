@@ -32,6 +32,7 @@ class Nexusscanlation : HttpSource() {
 
     override val client: OkHttpClient = network.client.newBuilder()
         .addInterceptor(ImageInterceptor())
+        .addInterceptor(SharedAnswerInterceptor { it.host == apiBaseUrlHost && it.pathSize == 4 && it.pathSegments[2] == "series" })
         .rateLimit(1, 3.seconds) { it.host == apiBaseUrlHost } // API: max 1 request per 3 seconds
         .build()
 
