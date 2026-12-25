@@ -4,6 +4,7 @@ import android.content.SharedPreferences
 import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
@@ -16,12 +17,16 @@ import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.lib.textinterceptor.TextInterceptor
 import keiyoushi.lib.textinterceptor.TextInterceptorHelper
 import keiyoushi.utils.getPreferencesLazy
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -161,7 +166,7 @@ class ComicFury(
         date_upload = this@toSManga.select(".archive-comic-date").text().toDate()
     }
 
-    private fun collect(startPage: Document, chapterHeader: String? = null): List<SChapter> {
+    private suspend fun collect(startPage: Document, chapterHeader: String? = null): List<SChapter> {
         val chapters = mutableListOf<SChapter>()
         var currentPage = startPage
 
@@ -176,10 +181,16 @@ class ComicFury(
             // Fetch the next page and repeat. If there are no more pages, exit.
             val nextPageButton = currentPage.selectFirst(nextPageSelector) ?: break
             val url = nextPageButton.absUrl("href")
-            currentPage = client.newCall(GET(url, headers)).execute().asJsoup()
+            currentPage = fetchDocument(url)
         }
 
         return chapters
+    }
+
+    private suspend fun fetchDocument(url: String): Document = client.newCall(GET(url, headers)).await().use {
+        // A busy site must not make chapters disappear
+        if (it.code == 429 || it.code >= 500) throw IOException("HTTP ${it.code}")
+        it.asJsoup()
     }
 
     override fun chapterListParse(response: Response): List<SChapter> {
@@ -188,14 +199,19 @@ class ComicFury(
 
         val archiveElements = jsp.select(archiveSelector)
         if (archiveElements.isNotEmpty()) {
-            archiveElements.forEach { element ->
-                val url = element.absUrl("href")
-                val chapterHeader = element.select(".archive-chapter-title").text().ifEmpty { element.text() }
-                val currentPage = client.newCall(GET(url, headers)).execute().asJsoup()
-                chapters.addAll(collect(currentPage, chapterHeader))
+            archiveElements.chunked(4).forEach { elements ->
+                chapters += runBlocking {
+                    elements.map { element ->
+                        async {
+                            val url = element.absUrl("href")
+                            val chapterHeader = element.select(".archive-chapter-title").text().ifEmpty { element.text() }
+                            collect(fetchDocument(url), chapterHeader)
+                        }
+                    }.awaitAll()
+                }.flatten()
             }
         } else {
-            chapters.addAll(collect(jsp))
+            chapters.addAll(runBlocking { collect(jsp) })
         }
 
         // Fallback when "Infinite Scroll View" is disabled by the author.
