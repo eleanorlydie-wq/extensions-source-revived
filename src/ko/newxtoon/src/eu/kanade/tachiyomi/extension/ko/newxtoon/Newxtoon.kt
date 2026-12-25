@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.extension.ko.newxtoon
 
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.MangasPage
@@ -10,6 +11,12 @@ import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.utils.parseAs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.Response
@@ -18,7 +25,7 @@ class Newxtoon : HttpSource() {
 
     override val name = "NewXToon"
 
-    override val baseUrl = "https://newxtoon4.com"
+    override val baseUrl = "https://newxtoon5.com"
 
     override val lang = "ko"
 
@@ -134,15 +141,18 @@ class Newxtoon : HttpSource() {
 
     override fun chapterListParse(response: Response): List<SChapter> {
         val mangaId = response.request.url.pathSegments[1]
-        val chapters = mutableListOf<SChapter>()
-        var dto = response.parseAs<ChapterListDto>()
-        dto.chapters.mapTo(chapters) { it.toSChapter(mangaId) }
-        var page = 2
-        while (dto.hasMore) {
-            dto = client.newCall(chapterPageRequest(mangaId, page++)).execute().parseAs<ChapterListDto>()
-            dto.chapters.mapTo(chapters) { it.toSChapter(mangaId) }
+        val first = response.parseAs<ChapterListDto>()
+        // 20 chapters per page, the first answer tells how many pages there are.
+        // Three at a time: the title page is loaded at the same moment
+        val limit = Semaphore(3)
+        val rest = runBlocking(Dispatchers.IO) {
+            (2..first.lastPage).map { page ->
+                async {
+                    limit.withPermit { client.newCall(chapterPageRequest(mangaId, page)).await().parseAs<ChapterListDto>() }
+                }
+            }.awaitAll()
         }
-        return chapters
+        return (listOf(first) + rest).flatMap { it.chapters }.map { it.toSChapter(mangaId) }
     }
 
     // ============================== Pages =================================

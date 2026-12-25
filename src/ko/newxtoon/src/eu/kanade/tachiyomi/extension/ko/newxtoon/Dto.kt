@@ -11,7 +11,7 @@ import java.util.TimeZone
 @Serializable
 class ChapterListDto(
     val chapters: List<ChapterDto>,
-    @SerialName("has_more") val hasMore: Boolean,
+    @SerialName("last_page") val lastPage: Int,
 )
 
 @Serializable
