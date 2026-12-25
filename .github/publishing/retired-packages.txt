@@ -7,3 +7,41 @@
 #
 # Example:
 # eu.kanade.tachiyomi.extension.en.example  # site closed, checked on 2026-01-31
+
+eu.kanade.tachiyomi.extension.all.ahottie  # AHottie, site closed, checked on 2026-12-24
+eu.kanade.tachiyomi.extension.all.playmatehunter  # Playmate Hunter, own galleries gone, checked on 2026-12-24
+eu.kanade.tachiyomi.extension.en.eightmuses  # 8Muses, site closed, checked on 2026-12-24
+eu.kanade.tachiyomi.extension.en.galaxymanga  # Galaxy Manga, domain parked, checked on 2026-12-24
+eu.kanade.tachiyomi.extension.en.hijalascans  # Hijala Scans, site closed, checked on 2026-12-24
+eu.kanade.tachiyomi.extension.en.kaliscancom  # KaliScan, all domains suspended, checked on 2026-12-24
+eu.kanade.tachiyomi.extension.en.likemanga  # LikeManga, site merged into Mgread.io, checked on 2026-12-24
+eu.kanade.tachiyomi.extension.en.likemangain  # MangaYY, moved to mgread.io, covered by the Mgread.io extension, checked on 2026-12-24
+eu.kanade.tachiyomi.extension.en.lusttoon  # LustToon, site closed, checked on 2026-12-24
+eu.kanade.tachiyomi.extension.en.mangahe  # MangaHe, site closed, checked on 2026-12-24
+eu.kanade.tachiyomi.extension.en.mangaka  # MangaKa, domain parked, checked on 2026-12-24
+eu.kanade.tachiyomi.extension.en.mangamirai  # Manga Mirai, service ended on 2026-12-15, checked on 2026-12-24
+eu.kanade.tachiyomi.extension.en.mangatrend  # Manga Trend, site is now a news page without chapters, checked on 2026-12-24
+eu.kanade.tachiyomi.extension.en.manhwaget  # ManhwaGet, site closed, checked on 2026-12-24
+eu.kanade.tachiyomi.extension.en.manhwanex  # ManhwaNex, site closed, domain redirects to spam, checked on 2026-12-24
+eu.kanade.tachiyomi.extension.en.nixmanga  # NixManga, site gone since July 2026, checked on 2026-12-24
+eu.kanade.tachiyomi.extension.en.readallcomicscom  # ReadAllComics, domain now shows an unrelated page, checked on 2026-12-24
+eu.kanade.tachiyomi.extension.en.readcomiconline  # ReadComicOnline, all addresses offline since July 2026, checked on 2026-12-24
+eu.kanade.tachiyomi.extension.en.witchscans  # WitchScans, merged into Drake Scans, covered by that extension, checked on 2026-12-24
+eu.kanade.tachiyomi.extension.en.yaoihot  # YaoiHot, site closed, checked on 2026-12-24
+eu.kanade.tachiyomi.extension.en.yorai  # Yorai, site closed, checked on 2026-12-24
+eu.kanade.tachiyomi.extension.es.haremdekira  # Harem de Kira, site closed, checked on 2026-12-24
+eu.kanade.tachiyomi.extension.es.infrafandub  # InfraFandub, site closed, checked on 2026-12-24
+eu.kanade.tachiyomi.extension.es.koinoboriscan  # Koinobori Scan, domain expired and parked, checked on 2026-12-24
+eu.kanade.tachiyomi.extension.es.manhuaonline  # SamuraiScan, site closed, checked on 2026-12-24
+eu.kanade.tachiyomi.extension.es.sapphirescan  # SapphireScan, domain redirects to an unrelated site, checked on 2026-12-24
+eu.kanade.tachiyomi.extension.fr.bananascan  # Harmony-Scan, site closed, checked on 2026-12-24
+eu.kanade.tachiyomi.extension.id.kuromanga  # Kuro Manga, site closed, checked on 2026-12-24
+eu.kanade.tachiyomi.extension.id.pramramadhan  # Pramramadhan, site closed, checked on 2026-12-24
+eu.kanade.tachiyomi.extension.ja.klraw  # KL Raw, domain no longer exists, checked on 2026-12-24
+eu.kanade.tachiyomi.extension.pt.osakascan  # Osaka Scan, domain parked, checked on 2026-12-24
+eu.kanade.tachiyomi.extension.pt.starlightscan  # Starlight Scan, site closed, checked on 2026-12-24
+eu.kanade.tachiyomi.extension.pt.wolftoon  # Wolftoon, site closed, checked on 2026-12-24
+eu.kanade.tachiyomi.extension.th.makimaaaaa  # Makimaaaaa, domain parked, checked on 2026-12-24
+eu.kanade.tachiyomi.extension.tr.domalfansub  # Domal Fansub, site closed, checked on 2026-12-24
+eu.kanade.tachiyomi.extension.tr.garciamanga  # Garcia Manga, hosting account suspended, checked on 2026-12-24
+eu.kanade.tachiyomi.extension.tr.yaoimangaoku  # Yaoi Manga Oku, site closed, checked on 2026-12-24
