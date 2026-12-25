@@ -73,7 +73,9 @@ class MangaFox : HttpSource() {
                 }
             },
         )
-        .rateLimit(1, 1.seconds)
+        // One page per second on average, but opening a title and a chapter goes at once.
+        // The pictures come from other hosts.
+        .rateLimit(4, 4.seconds) { it.host.endsWith("fanfox.net") }
         .build()
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder().add("Referer", "$baseUrl/")
