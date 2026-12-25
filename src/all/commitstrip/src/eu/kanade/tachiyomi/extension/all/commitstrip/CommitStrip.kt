@@ -132,9 +132,13 @@ abstract class CommitStrip(
 
     // Page
 
+    // The saved chapter addresses are complete ones.
+    override fun getChapterUrl(chapter: SChapter): String = chapter.url
+
     override fun fetchPageList(chapter: SChapter): Observable<List<Page>> = Observable.fromCallable {
         client.newCall(GET(chapter.url, headers)).execute().use { response ->
-            val imageUrl = response.asJsoup().selectFirst(".entry-content p img")?.attr("abs:src") ?: ""
+            val imageUrl = response.asJsoup().selectFirst(".entry-content p img")?.attr("abs:src")
+                ?: throw Exception("This post has no strip, only text. Open it in WebView to read it.")
             listOf(Page(0, imageUrl = imageUrl))
         }
     }
