@@ -9,8 +9,13 @@ import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.utils.tryParse
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
 import okhttp3.Request
 import okhttp3.Response
+import org.jsoup.nodes.Document
 import rx.Observable
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -82,26 +87,32 @@ abstract class CommitStrip(
     // Chapters
 
     override fun fetchChapterList(manga: SManga): Observable<List<SChapter>> = Observable.fromCallable {
-        val pages = client.newCall(GET(manga.url, headers)).execute().use { response ->
+        // Without the slash at the end the site redirects three times, to the French page.
+        val firstPage = client.newCall(GET("${manga.url}/", headers)).execute().use { response ->
             // Years without strips have no archive page.
             if (response.code == 404) return@fromCallable emptyList()
-            val responseString = response.asJsoup().selectFirst(".wp-pagenavi .pages")?.text() ?: "1"
-            pageRegex.findAll(responseString).lastOrNull()?.value?.toInt() ?: 1
+            if (!response.isSuccessful) throw Exception("HTTP error ${response.code}")
+            response.asJsoup()
+        }
+        val responseString = firstPage.selectFirst(".wp-pagenavi .pages")?.text() ?: "1"
+        val pages = pageRegex.findAll(responseString).lastOrNull()?.value?.toInt() ?: 1
+
+        val otherPages = (2..pages).chunked(4).flatMap {
+            runBlocking {
+                it.map { page -> async(Dispatchers.IO) { getArchivePage("${manga.url}/page/$page/") } }.awaitAll()
+            }
         }
 
-        val chapters = (1..pages).flatMap { page ->
-            client.newCall(GET("${manga.url}/page/$page", headers)).execute().use { response ->
-                if (!response.isSuccessful) throw Exception("HTTP error ${response.code}")
-                response.asJsoup().select(".excerpt a").map { element ->
-                    SChapter.create().apply {
-                        url = "$baseUrl/$siteLang" + element.attr("href").substringAfter(baseUrl)
+        val chapters = (listOf(firstPage) + otherPages).flatMap { document ->
+            document.select(".excerpt a").map { element ->
+                SChapter.create().apply {
+                    url = "$baseUrl/$siteLang" + element.attr("href").substringAfter(baseUrl)
 
-                        // get the chapter date from the url
-                        val dateStr = dateRegex.find(url)?.value
-                        date_upload = dateFormat.tryParse(dateStr)
+                    // get the chapter date from the url
+                    val dateStr = dateRegex.find(url)?.value
+                    date_upload = dateFormat.tryParse(dateStr)
 
-                        name = element.select("span").text()
-                    }
+                    name = element.select("span").text()
                 }
             }
         }.distinctBy { it.url }
@@ -112,6 +123,11 @@ abstract class CommitStrip(
         }
 
         chapters
+    }
+
+    private fun getArchivePage(url: String): Document = client.newCall(GET(url, headers)).execute().use { response ->
+        if (!response.isSuccessful) throw Exception("HTTP error ${response.code}")
+        response.asJsoup()
     }
 
     // Page
