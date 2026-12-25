@@ -28,7 +28,10 @@ import keiyoushi.lib.textinterceptor.TextInterceptorHelper
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.tryParse
-import okhttp3.Headers
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -131,29 +134,21 @@ class Mehgazone :
         headers,
     )
 
-    private fun hasNextPage(headers: Headers, responseSize: Int, page: Int): Boolean {
-        val pages = headers["X-Wp-Totalpages"]?.toInt()
-            ?: return responseSize == 100
-        return page < pages
-    }
-
     override fun getChapterUrl(chapter: SChapter): String = chapter.url
 
     override fun chapterListParse(response: Response): List<SChapter> {
         val apiResponse = response.parseAs<List<ChapterListDto>>().toMutableList()
         val mangaUrl = response.request.url.toString().substringBefore("/wp-json/")
 
-        if (hasNextPage(response.headers, apiResponse.size, 1)) {
-            var page = 1
-            do {
-                page++
-                val tempResponse = client.newCall(chapterListRequest(mangaUrl, page)).execute()
-                val headers = tempResponse.headers
-                val tempApiResponse = tempResponse.parseAs<List<ChapterListDto>>()
-
-                apiResponse.addAll(tempApiResponse)
-                tempResponse.close()
-            } while (hasNextPage(headers, tempApiResponse.size, page))
+        val lastPage = response.headers["X-Wp-Totalpages"]!!.toInt()
+        for (pages in (2..lastPage).chunked(4)) {
+            apiResponse += runBlocking {
+                pages.map { page ->
+                    async(Dispatchers.IO) {
+                        client.newCall(chapterListRequest(mangaUrl, page)).execute().parseAs<List<ChapterListDto>>()
+                    }
+                }.awaitAll()
+            }.flatten()
         }
 
         return apiResponse
