@@ -27,6 +27,7 @@ class ResponseInnerDto<T>(
 @Serializable
 class Metadata(
     @SerialName("link_next") val linkNext: String?,
+    @SerialName("total_pages") val totalPages: Int = 1,
 )
 
 @Serializable

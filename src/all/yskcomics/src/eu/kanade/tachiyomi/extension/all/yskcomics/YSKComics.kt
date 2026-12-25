@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.extension.all.yskcomics
 
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.asObservableSuccess
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.MangasPage
 import eu.kanade.tachiyomi.source.model.Page
@@ -8,6 +9,10 @@ import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
 import keiyoushi.utils.parseAs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
@@ -59,7 +64,9 @@ class YSKComics(
         filters: FilterList,
     ): Observable<MangasPage> {
         val httpUrl = query.toHttpUrlOrNull()
-            ?: return super.fetchSearchManga(page, query, filters)
+            ?: return super.fetchSearchManga(page, query, filters).map {
+                if (lang == "ar" && query.isNotBlank() && it.mangas.isEmpty()) searchInList(query) else it
+            }
 
         if (httpUrl.pathSegments.firstOrNull() != lang) {
             return Observable.just(
@@ -82,7 +89,22 @@ class YSKComics(
         }
     }
 
+    // The search of the site finds no Arabic titles, so look for them in its (short) list
+    private fun searchInList(query: String): MangasPage {
+        val mangas = buildList {
+            var page = 1
+            do {
+                val listPage = latestUpdatesParse(client.newCall(latestUpdatesRequest(page)).execute())
+                addAll(listPage.mangas)
+                page++
+            } while (listPage.hasNextPage && page <= 10)
+        }
+        return MangasPage(mangas.filter { it.title.contains(query.trim(), true) }, false)
+    }
+
     override fun searchMangaRequest(page: Int, query: String, filters: FilterList): Request {
+        if (query.isBlank()) return GET("$apiBaseUrl/api/v1/filter/comics?page=$page", headers)
+
         val url = "$apiBaseUrl/api/v1/search-comics-home".toHttpUrl().newBuilder()
             .addQueryParameter("name", query)
             .build()
@@ -91,6 +113,8 @@ class YSKComics(
     }
 
     override fun searchMangaParse(response: Response): MangasPage {
+        if (response.request.url.pathSegments.last() == "comics") return latestUpdatesParse(response)
+
         val data = response.parseAs<SearchDto>().data
         return MangasPage(
             mangas = data.map { it.toSManga(lang) },
@@ -117,18 +141,21 @@ class YSKComics(
 
     override fun getChapterUrl(chapter: SChapter): String = baseUrl + chapter.url
 
-    override fun fetchChapterList(manga: SManga): Observable<List<SChapter>> = Observable.just(
-        buildList {
-            var page = 1
-            do {
-                val request = chapterListRequestPaged(manga, page)
-                val response = client.newCall(request).execute()
-                val chaptersPage = chapterListParsePaged(response)
-                addAll(chaptersPage.chapters)
-                page++
-            } while (chaptersPage.hasNextPage)
-        }.asReversed(),
-    )
+    override fun fetchChapterList(manga: SManga): Observable<List<SChapter>> = Observable.fromCallable {
+        val firstPage = fetchChapterPage(manga, 1)
+        val otherPages = runBlocking {
+            (2..firstPage.totalPages).chunked(4).flatMap { pages ->
+                pages.map { async(Dispatchers.IO) { fetchChapterPage(manga, it) } }.awaitAll()
+            }
+        }
+        (listOf(firstPage) + otherPages).flatMap { it.chapters }.asReversed()
+    }
+
+    private fun fetchChapterPage(manga: SManga, page: Int): ChaptersPage = client.newCall(chapterListRequestPaged(manga, page))
+        .asObservableSuccess()
+        .map(::chapterListParsePaged)
+        .toBlocking()
+        .first()
 
     override fun chapterListRequest(manga: SManga): Request = throw UnsupportedOperationException()
 
@@ -144,7 +171,7 @@ class YSKComics(
         val data = response.parseAs<ChapterDto>().data
         return ChaptersPage(
             chapters = data.dataMessages.map { it.toSChapter(lang) },
-            hasNextPage = data.meta.linkNext != null,
+            totalPages = data.meta.totalPages,
         )
     }
 
@@ -178,6 +205,6 @@ class YSKComics(
 
     private class ChaptersPage(
         val chapters: List<SChapter>,
-        val hasNextPage: Boolean,
+        val totalPages: Int,
     )
 }
