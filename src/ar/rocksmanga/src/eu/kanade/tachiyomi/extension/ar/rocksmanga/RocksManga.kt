@@ -46,35 +46,29 @@ class RocksManga :
     override val useNewChapterEndpoint = false
     override val filterNonMangaItems = false
 
+    override fun popularMangaRequest(page: Int): Request = browseRequest(page, "sort" to "most_viewed")
+
+    override fun latestUpdatesRequest(page: Int): Request = browseRequest(page)
+
     override fun searchRequest(page: Int, query: String, filters: FilterList): Request {
-        val urlBuilder = "$baseUrl/".toHttpUrl().newBuilder()
-        return if (query.isNotBlank()) {
-            urlBuilder.addPathSegment(searchPage(page))
-            urlBuilder.addQueryParameter("s", query)
-            GET(urlBuilder.build(), headers)
-        } else {
-            var pathSegments: String? = null
+        if (query.isNotBlank()) return browseRequest(page, "search" to query)
 
-            filters.forEach { filter ->
-                val segment = when (filter) {
-                    is TypeFilter -> filter.toUriPart()
-                    is GenreFilter -> filter.toUriPart()
-                    else -> ""
-                }
-
-                if (segment.isNotBlank()) {
-                    pathSegments = when (filter) {
-                        is TypeFilter -> "manga-type/$segment/${searchPage(page)}"
-                        is GenreFilter -> "manga-genre/$segment/${searchPage(page)}"
-                        else -> pathSegments
-                    }
-                }
-            }
-
-            pathSegments?.let { urlBuilder.addPathSegments(it) }
-            GET(urlBuilder.build(), headers)
+        val genre = filters.filterIsInstance<GenreFilter>().firstOrNull()?.toUriPart().orEmpty()
+        val type = filters.filterIsInstance<TypeFilter>().firstOrNull()?.toUriPart().orEmpty()
+        return when {
+            genre.isNotEmpty() -> browseRequest(page, "genre" to genre)
+            type.isNotEmpty() -> browseRequest(page, "type" to type)
+            else -> browseRequest(page)
         }
     }
+
+    private fun browseRequest(page: Int, vararg params: Pair<String, String>): Request {
+        val url = "$baseUrl/browse".toHttpUrl().newBuilder()
+        if (page > 1) url.addQueryParameter("page", page.toString())
+        params.forEach { (name, value) -> url.addQueryParameter(name, value) }
+        return GET(url.build(), headers)
+    }
+
     private val typeFilters: Array<Pair<String, String>> = arrayOf(
         "ALL" to "",
         "كوميك" to "comic",
@@ -148,11 +142,12 @@ class RocksManga :
     override fun pageListParse(document: Document): List<Page> {
         val pages = PAGES_REGEX.find(document.html())?.groupValues?.get(1).orEmpty()
         return PATH_REGEX.findAll(pages).mapIndexed { index, match ->
-            Page(index, document.location(), "https://api.rocksmanga.com${match.groupValues[1]}")
+            val image = match.groupValues[1]
+            Page(index, document.location(), if (image.startsWith("/")) "https://api.rocksmanga.com$image" else image)
         }.toList()
     }
 }
 
 private val NUMBER_REGEX = Regex("""\d+""")
 private val PAGES_REGEX = Regex("""\\"pages\\":\[(.*?)]""")
-private val PATH_REGEX = Regex("""\\"(/[^"\\]+)\\"""")
+private val PATH_REGEX = Regex("""\\"((?:/|https?://)[^"\\]+)\\"""")
