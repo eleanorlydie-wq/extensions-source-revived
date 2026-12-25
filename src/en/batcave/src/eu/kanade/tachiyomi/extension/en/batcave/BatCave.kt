@@ -42,6 +42,11 @@ class BatCave : HttpSource() {
                 response.close()
                 throw IOException("Please open in WebView to bypass site protection")
             }
+            // Popular and latest answer guests with a sign-in page
+            if (response.code == 401 && response.request.url.toString().startsWith(baseUrl)) {
+                response.close()
+                throw IOException("BatCave shows this to members only. Open in WebView, sign in, then try again")
+            }
             response
         }
         .build()

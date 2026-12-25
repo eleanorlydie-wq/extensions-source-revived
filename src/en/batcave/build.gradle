@@ -1,7 +1,7 @@
 ext {
     extName = 'BatCave'
     extClass = '.BatCave'
-    extVersionCode = 6
+    extVersionCode = 7
     isNsfw = false
 }
 
