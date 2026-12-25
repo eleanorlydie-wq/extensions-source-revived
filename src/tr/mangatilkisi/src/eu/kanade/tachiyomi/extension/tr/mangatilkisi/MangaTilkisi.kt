@@ -18,6 +18,13 @@ class MangaTilkisi :
     override val useLoadMoreRequest = LoadMoreStrategy.Always
     override val useNewChapterEndpoint = true
 
+    override val mangaDetailsSelectorThumbnail = "div.mgcr-modern-card__cover img"
+    override val mangaDetailsSelectorStatus = "div.mgcr-modern-card__fact:contains(Durum) strong"
+    override val mangaDetailsSelectorGenre = "div.mgcr-modern-card__genres a"
+
+    // The first link of an entry only holds its picture
+    override val chapterUrlSelector = "a:not(.chapter-thumbnail)"
+
     override fun pageListRequest(chapter: SChapter): Request {
         val payload = FormBody.Builder()
             .add("verified", "1")
