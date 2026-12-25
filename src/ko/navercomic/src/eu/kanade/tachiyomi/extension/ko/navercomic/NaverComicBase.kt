@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.extension.ko.navercomic
 
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.MangasPage
 import eu.kanade.tachiyomi.source.model.Page
@@ -10,6 +11,12 @@ import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.tryParse
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.Response
@@ -47,25 +54,25 @@ abstract class NaverComicBase(protected val mType: String) : HttpSource() {
     }
 
     override fun chapterListParse(response: Response): List<SChapter> {
-        var result = response.parseAs<ApiMangaChapterListResponse>()
-        val chapters = mutableListOf<SChapter>()
+        val first = response.parseAs<ApiMangaChapterListResponse>()
 
-        while (true) {
-            chapters.addAll(
-                result.articleList.map { chapter ->
-                    chapter.toSChapter(mType, result.titleId).apply {
-                        date_upload = parseChapterDate(chapter.serviceDateDescription)
-                    }
-                },
-            )
-
-            if (!result.hasNextPage) break
-
-            val nextRequest = chapterListRequest("/$mType/list?titleId=${result.titleId}", result.pageInfo.nextPage)
-            result = client.newCall(nextRequest).execute().parseAs<ApiMangaChapterListResponse>()
+        // The first answer tells how many pages there are.
+        // Three at a time: the title details are loaded at the same moment
+        val limit = Semaphore(3)
+        val rest = runBlocking(Dispatchers.IO) {
+            (2..first.pageInfo.totalPages).map { page ->
+                async {
+                    val nextRequest = chapterListRequest("/$mType/list?titleId=${first.titleId}", page)
+                    limit.withPermit { client.newCall(nextRequest).await().parseAs<ApiMangaChapterListResponse>() }
+                }
+            }.awaitAll()
         }
 
-        return chapters
+        return (listOf(first) + rest).flatMap { it.articleList }.map { chapter ->
+            chapter.toSChapter(mType, first.titleId).apply {
+                date_upload = parseChapterDate(chapter.serviceDateDescription)
+            }
+        }
     }
 
     protected fun parseChapterDate(date: String): Long = if (date.contains(":")) {

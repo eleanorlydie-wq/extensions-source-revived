@@ -26,13 +26,12 @@ class ApiMangaChapterListResponse(
     val pageInfo: PageInfo,
     val titleId: Int,
     val articleList: List<MangaChapter>,
-) {
-    val hasNextPage: Boolean get() = pageInfo.nextPage != 0
-}
+)
 
 @Serializable
 class PageInfo(
     val nextPage: Int,
+    val totalPages: Int,
 )
 
 @Serializable
