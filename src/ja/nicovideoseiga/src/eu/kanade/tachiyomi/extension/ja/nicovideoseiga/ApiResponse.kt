@@ -63,10 +63,16 @@ class Manga(
         @SerialName("serial_status")
         val serialStatus: String,
         @SerialName("square_image_url")
-        val thumbnailUrl: String,
+        private val squareImageUrl: String? = null,
+        @SerialName("main_image_url")
+        private val mainImageUrl: String? = null,
         @SerialName("share_url")
         val shareUrl: String,
-    )
+    ) {
+        // Some entries have no square image
+        val thumbnailUrl: String?
+            get() = squareImageUrl ?: mainImageUrl
+    }
 }
 
 // Frames are the internal name for pages in the API
