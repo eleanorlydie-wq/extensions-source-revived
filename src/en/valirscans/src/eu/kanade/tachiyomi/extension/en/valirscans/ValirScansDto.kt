@@ -84,5 +84,5 @@ class ChapterPageDto(
 @Serializable
 class ReaderPageDto(
     val pageNumber: Int,
-    val imageUrl: String,
+    val imageUrl: String? = null,
 )

@@ -143,13 +143,19 @@ class ValirScans :
 
     override fun pageListParse(response: Response): List<Page> {
         val chapter = response.extractNextJs<ChapterPageDto> { element ->
-            element is JsonObject && "chapter" in element
+            // The page menu has a "chapter" of its own, without pages
+            element is JsonObject && (element["chapter"] as? JsonObject)?.containsKey("pages") == true
         }?.chapter ?: return emptyList()
 
-        return chapter.pages
+        val pages = chapter.pages.filterNot { it.imageUrl.isNullOrEmpty() }
+        if (pages.isEmpty()) {
+            throw Exception("This chapter is locked. It can only be read on the website.")
+        }
+
+        return pages
             .sortedBy { it.pageNumber }
             .mapIndexed { index, page ->
-                Page(index, imageUrl = page.imageUrl.toAbsoluteUrl())
+                Page(index, imageUrl = page.imageUrl!!.toAbsoluteUrl())
             }
     }
 
