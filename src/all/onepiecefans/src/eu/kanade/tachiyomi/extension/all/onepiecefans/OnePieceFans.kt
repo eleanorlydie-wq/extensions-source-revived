@@ -89,9 +89,18 @@ open class OnePieceFans(
         val chapterNumber = response.request.url.queryParameter("chapter")
         val images = response.parseAs<List<String>>()
 
-        return images.mapIndexed { index, fileName ->
-            Page(index, imageUrl = "$baseUrl/mangafiles/$internalLang/$folderName/$chapterNumber/$fileName")
-        }
+        // Same order as in the reader of the site: its own files by the numbers in their names (the server
+        // sends "1, 10, 11, 2"), cover pages first, then the pictures kept on another host.
+        val (external, local) = images.partition { it.startsWith("http://") || it.startsWith("https://") }
+        val sorted = local.sortedWith(
+            compareBy(
+                { !coverRegex.containsMatchIn(it) },
+                { pageNumberRegex.find(it)?.groupValues?.get(1)?.toDouble() ?: 0.0 },
+                { pageNumberRegex.find(it)?.groupValues?.get(2)?.toDoubleOrNull() ?: -1.0 },
+            ),
+        ).map { "$baseUrl/mangafiles/$internalLang/$folderName/$chapterNumber/$it" }
+
+        return (sorted + external).mapIndexed { index, imageUrl -> Page(index, imageUrl = imageUrl) }
     }
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
@@ -131,5 +140,7 @@ open class OnePieceFans(
 
     companion object {
         const val PREF_THUMBNAIL_URL = "pref_thumbnail_url"
+        private val coverRegex = Regex("portada|cover|jump|extra", RegexOption.IGNORE_CASE)
+        private val pageNumberRegex = Regex("""(\d+)(?:-(\d+))?""")
     }
 }
