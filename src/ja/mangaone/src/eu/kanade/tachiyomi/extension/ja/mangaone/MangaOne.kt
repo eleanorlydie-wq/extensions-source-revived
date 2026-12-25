@@ -157,8 +157,8 @@ class MangaOne :
         if (result.pages.isNullOrEmpty()) {
             throw Exception("Log in via WebView and rent or purchase this chapter to read.")
         }
-        return result.pages.mapIndexed { i, pages ->
-            Page(i, imageUrl = "${pages.page.url}#$key:$iv")
+        return result.pages.mapNotNull { it.page }.mapIndexed { i, page ->
+            Page(i, imageUrl = "${page.url}#$key:$iv")
         }
     }
 

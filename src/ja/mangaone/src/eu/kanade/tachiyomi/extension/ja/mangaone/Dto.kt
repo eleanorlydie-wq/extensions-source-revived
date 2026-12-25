@@ -166,7 +166,7 @@ class ViewerResponse(
 
 @Serializable
 class ViewerImages(
-    @ProtoNumber(1) val page: Images,
+    @ProtoNumber(1) val page: Images?,
 )
 
 @Serializable
