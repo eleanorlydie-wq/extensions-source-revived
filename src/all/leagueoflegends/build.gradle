@@ -1,7 +1,7 @@
 ext {
     extName = 'League of Legends'
     extClass = '.LOLFactory'
-    extVersionCode = 2
+    extVersionCode = 3
 }
 
 apply plugin: "kei.plugins.extension.legacy"

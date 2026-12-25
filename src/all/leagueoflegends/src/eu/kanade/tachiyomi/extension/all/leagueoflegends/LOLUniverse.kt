@@ -2,12 +2,19 @@ package eu.kanade.tachiyomi.extension.all.leagueoflegends
 
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.asObservableSuccess
+import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.MangasPage
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 import okhttp3.Response
@@ -49,13 +56,23 @@ class LOLUniverse(
         }
     }.run { MangasPage(this, false) }
 
-    override fun chapterListParse(response: Response) = response.decode<LOLIssues>().map {
-        SChapter.create().apply {
-            name = it.title!!
-            url = it.toString()
-            chapter_number = it.index ?: -1f
-            fetchPageList()
+    override fun chapterListParse(response: Response): List<SChapter> {
+        val chapters = response.decode<LOLIssues>().map {
+            SChapter.create().apply {
+                name = it.title!!
+                url = it.toString()
+                chapter_number = it.index ?: -1f
+            }
         }
+
+        val limit = Semaphore(4)
+        val pageLists = runBlocking(Dispatchers.IO) {
+            chapters.map { chapter ->
+                async { limit.withPermit { client.newCall(pageListRequest(chapter)).await().decode<LOLPages>() } }
+            }.awaitAll()
+        }
+
+        return chapters.onEachIndexed { idx, chapter -> chapter.setPageList(pageLists[idx]) }
     }
 
     override fun fetchSearchManga(page: Int, query: String, filters: FilterList) = client.newCall(popularMangaRequest(page)).asObservableSuccess()
@@ -69,12 +86,12 @@ class LOLUniverse(
             url = manga.url
             name = "One Shot"
             chapter_number = 0f
-            fetchPageList()
+            setPageList(client.newCall(pageListRequest(this)).execute().decode())
         }
         return Observable.just(listOf(chapter))
     }
 
-    override fun fetchPageList(chapter: SChapter) = Observable.just(pageCache[chapter.url].orEmpty())!!
+    override fun fetchPageList(chapter: SChapter): Observable<List<Page>> = pageCache[chapter.url]?.let { Observable.just(it) } ?: super.fetchPageList(chapter)
 
     override fun getMangaUrl(manga: SManga) = "$UNIVERSE_URL/$siteLang/comic/${manga.url}"
 
@@ -92,7 +109,7 @@ class LOLUniverse(
 
     override fun mangaDetailsParse(response: Response) = throw UnsupportedOperationException()
 
-    override fun pageListParse(response: Response) = throw UnsupportedOperationException()
+    override fun pageListParse(response: Response) = response.decode<LOLPages>().toPages()
 
     override fun imageUrlParse(response: Response) = throw UnsupportedOperationException()
 
@@ -100,15 +117,13 @@ class LOLUniverse(
 
     private fun String.clean() = replace("</p> ", "</p>").replace("</p>", "\n").replace("<p>", "")
 
-    private fun SChapter.fetchPageList() {
-        client.newCall(pageListRequest(this)).execute().decode<LOLPages>().let {
-            // The chapter date is only available in the page list
-            date_upload = isoDate.parse(it.date)?.time ?: 0L
-            pageCache[url] = it.mapIndexed { idx, img ->
-                Page(idx, "", img.toString())
-            }
-        }
+    private fun SChapter.setPageList(pageList: LOLPages) {
+        // The chapter date is only available in the page list
+        date_upload = isoDate.parse(pageList.date)?.time ?: 0L
+        pageCache[url] = pageList.toPages()
     }
+
+    private fun LOLPages.toPages() = mapIndexed { idx, img -> Page(idx, "", img.toString()) }
 
     private fun MangasPage.filter(query: String) = copy(
         mangas.filter {
