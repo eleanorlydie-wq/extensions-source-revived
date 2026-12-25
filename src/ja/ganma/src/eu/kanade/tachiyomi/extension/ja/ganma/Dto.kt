@@ -4,6 +4,7 @@ import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 // Variables
 @Serializable
@@ -137,7 +138,10 @@ class MangaItemDto(
     fun toSManga() = SManga.create().apply {
         url = alias
         title = this@MangaItemDto.title
-        thumbnail_url = todaysJacketImageUrl ?: rectangleWithLogoImageUrl
+        // The width used by the lists of the site, without it the full size is sent.
+        thumbnail_url = (todaysJacketImageUrl ?: rectangleWithLogoImageUrl)?.toHttpUrlOrNull()?.newBuilder()
+            ?.setQueryParameter("w", "384")
+            ?.build()?.toString()
     }
 }
 

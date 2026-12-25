@@ -1,7 +1,7 @@
 ext {
     extName = 'GANMA!'
     extClass = '.Ganma'
-    extVersionCode = 6
+    extVersionCode = 7
     isNsfw = false
 }
 
