@@ -4,7 +4,7 @@ import android.content.SharedPreferences
 import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.asObservableSuccess
+import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.MangasPage
@@ -16,9 +16,13 @@ import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.lib.textinterceptor.TextInterceptor
 import keiyoushi.lib.textinterceptor.TextInterceptorHelper
 import keiyoushi.utils.getPreferencesLazy
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
 import okhttp3.Request
 import okhttp3.Response
 import rx.Observable
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
@@ -68,19 +72,23 @@ class GrrlPower(
      */
     override fun fetchChapterList(manga: SManga): Observable<List<SChapter>> {
         val ret: ArrayList<SChapter> = ArrayList()
-        for (i in startingYear..currentYear) {
-            client
-                .newCall(GET("$baseUrl/archive/?archive_year=$i"))
-                .asObservableSuccess()
-                .map { chapterListParse(it) }
-                .subscribe { ret.addAll(it) }
-            // Using A List of Observables and calling .from() won't work due to the number of
-            // observables active at once. error shown below for reference in case someone knows a fix.
-            // java.lang.IllegalArgumentException: Sequence contains too many elements
+        for (years in (startingYear..currentYear).chunked(4)) {
+            ret += runBlocking {
+                years.map { async { chapterListParse(fetchArchive(it)) } }.awaitAll()
+            }.flatten()
         }
         // Sort By Date
         ret.sortByDescending { it.date_upload }
         return Observable.just(ret)
+    }
+
+    private suspend fun fetchArchive(year: Int): Response {
+        val response = client.newCall(GET("$baseUrl/archive/?archive_year=$year")).await()
+        if (!response.isSuccessful) {
+            response.close()
+            throw IOException("HTTP ${response.code}")
+        }
+        return response
     }
 
     override fun chapterListParse(response: Response): List<SChapter> {
