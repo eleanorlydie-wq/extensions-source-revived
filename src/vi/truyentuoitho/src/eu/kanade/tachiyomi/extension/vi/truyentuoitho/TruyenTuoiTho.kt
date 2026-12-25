@@ -3,7 +3,10 @@ package eu.kanade.tachiyomi.extension.vi.truyentuoitho
 import android.util.Base64
 import eu.kanade.tachiyomi.multisrc.madara.Madara
 import eu.kanade.tachiyomi.network.POST
+import eu.kanade.tachiyomi.network.asObservable
 import eu.kanade.tachiyomi.source.model.Page
+import eu.kanade.tachiyomi.source.model.SChapter
+import eu.kanade.tachiyomi.source.model.SManga
 import keiyoushi.network.rateLimit
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
@@ -11,6 +14,7 @@ import kotlinx.serialization.Serializable
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.jsoup.nodes.Document
+import rx.Observable
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -23,12 +27,23 @@ class TruyenTuoiTho :
     ) {
 
     override val client: OkHttpClient = network.client.newBuilder()
-        .rateLimit(3)
+        .rateLimit(3) { it.host == "truyentuoitho.com" && "/wp-content/uploads/" !in it.encodedPath }
+        .rateLimit(10)
         .build()
 
     override val filterNonMangaItems = false
 
     override val useNewChapterEndpoint = true
+
+    // The title page has no chapters, so they are requested directly. The site redirects the page of a title
+    // whose address has changed, but not this request: then the page is loaded first.
+    override fun fetchChapterList(manga: SManga): Observable<List<SChapter>> = client.newCall(xhrChaptersRequest(baseUrl + manga.url))
+        .asObservable()
+        .flatMap { response ->
+            val chapters = if (response.isSuccessful) chapterListParse(response) else emptyList()
+            response.close()
+            if (chapters.isNotEmpty()) Observable.just(chapters) else super.fetchChapterList(manga)
+        }
 
     override fun xhrChaptersRequest(mangaUrl: String): Request {
         val normalizedMangaUrl = mangaUrl.removeSuffix("/")
