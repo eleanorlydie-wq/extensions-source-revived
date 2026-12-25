@@ -38,7 +38,7 @@ class YagamiProject : HttpSource() {
                     val baseTitle = it.attr("title")
                     title = if (baseTitle.isEmpty()) it.text() else baseTitle.split(" / ").min()
                 }
-                thumbnail_url = element.select(".cover_mini > img").attr("abs:src").replace("thumb_", "")
+                thumbnail_url = element.select(".cover_mini > img").attr("abs:src")
             }
         }
         val hasNextPage = document.select(".panel_nav .button a").isNotEmpty()
