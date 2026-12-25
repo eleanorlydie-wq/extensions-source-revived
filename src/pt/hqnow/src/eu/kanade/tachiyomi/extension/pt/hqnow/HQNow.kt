@@ -24,7 +24,6 @@ import okhttp3.Response
 import uy.kohesive.injekt.injectLazy
 import java.text.Normalizer
 import java.util.Locale
-import kotlin.time.Duration.Companion.seconds
 
 class HQNow : HttpSource() {
 
@@ -37,7 +36,8 @@ class HQNow : HttpSource() {
     override val supportsLatest = true
 
     override val client: OkHttpClient = network.client.newBuilder()
-        .rateLimit(1, 2.seconds)
+        .rateLimit(2) { it.host == "admin.hq-now.com" }
+        .rateLimit(10)
         .build()
 
     private val json: Json by injectLazy()
@@ -45,7 +45,7 @@ class HQNow : HttpSource() {
     private fun genericComicBookFromObject(comicBook: HqNowComicBookDto): SManga = SManga.create().apply {
         title = comicBook.name
         url = "/hq/${comicBook.id}/${comicBook.name.toSlug()}"
-        thumbnail_url = comicBook.cover
+        thumbnail_url = comicBook.cover?.toHttps()
     }
 
     override fun popularMangaRequest(page: Int): Request {
@@ -203,7 +203,7 @@ class HQNow : HttpSource() {
             .let { json.decodeFromJsonElement<HqNowComicBookDto>(it) }
 
         title = comicBook.name
-        thumbnail_url = comicBook.cover
+        thumbnail_url = comicBook.cover?.toHttps()
         description = comicBook.synopsis.orEmpty()
         author = comicBook.publisherName.orEmpty()
         status = comicBook.status.orEmpty().toStatus()
@@ -264,7 +264,7 @@ class HQNow : HttpSource() {
             .let { json.decodeFromJsonElement<HqNowChapterDto>(it) }
 
         return chapterDto.pictures.mapIndexed { i, page ->
-            Page(i, baseUrl, page.pictureUrl)
+            Page(i, baseUrl, page.pictureUrl.toHttps())
         }
     }
 
@@ -296,6 +296,9 @@ class HQNow : HttpSource() {
 
         return POST(GRAPHQL_URL, newHeaders, body)
     }
+
+    // The API still names http addresses, which are redirected to https.
+    private fun String.toHttps(): String = replaceFirst("http://", "https://")
 
     private fun String.toSlug(): String = Normalizer
         .normalize(this, Normalizer.Form.NFD)
