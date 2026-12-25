@@ -27,6 +27,11 @@ class RagnarokScanlation :
     override val mangaSubString = "series"
 
     override fun pageListParse(document: Document): List<Page> {
+        // The newest chapters are only opened by the site after its ads
+        if (document.selectFirst(".reading-content .velnio-gate") != null) {
+            throw Exception("El sitio solo abre este capítulo después de sus anuncios: ábrelo en WebView")
+        }
+
         val rkScript = document.selectFirst("script:containsData(var RK =)")?.data()
         val rkNonce = rkScript?.substringAfter("\"nonce\":\"", "")?.substringBefore("\"")
 
