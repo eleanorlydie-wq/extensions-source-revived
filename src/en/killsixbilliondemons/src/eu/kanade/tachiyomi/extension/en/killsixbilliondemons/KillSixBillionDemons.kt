@@ -13,8 +13,13 @@ import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.utils.getPreferencesLazy
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
 import okhttp3.Request
 import okhttp3.Response
+import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import rx.Observable
 
@@ -59,32 +64,36 @@ class KillSixBillionDemons :
     // ========================= Popular =========================
     override fun popularMangaRequest(page: Int): Request = GET(baseUrl, headers)
 
-    override fun popularMangaParse(response: Response): MangasPage = generateKSBDMangasPage()
+    override fun popularMangaParse(response: Response): MangasPage = generateKSBDMangasPage(response.asJsoup())
 
     /**
+     * @param homePage the home page of the comic
      * @return the MangasPage containing the different books of Kill Six Billion Demons as manga
      */
-    private fun generateKSBDMangasPage(): MangasPage = MangasPage(fetchBooksAsMangas(), false)
+    private fun generateKSBDMangasPage(homePage: Document): MangasPage = MangasPage(fetchBooksAsMangas(homePage), false)
 
     /**
      * This fetches the different books of Kill Six Billion Demons as different manga.
+     *
+     * @param homePage the home page of the comic
+     * @param onlyTitle title of the only book needed, all of them if null
      * @return a list of all books in form of multiple manga
      */
-    private fun fetchBooksAsMangas(): List<SManga> {
-        val doc = client.newCall(GET(baseUrl, headers)).execute().asJsoup()
-        val bookElements = doc.select("#chapter option").filter { it.isBookOption }
-        return bookElements.map { bookElement ->
-            val bookOverviewUrl = bookElement.attr("value")
-            val bookTitle = bookElement.text().substringBefore(" (")
+    private fun fetchBooksAsMangas(homePage: Document, onlyTitle: String? = null): List<SManga> {
+        val books = homePage.select("#chapter option").filter { it.isBookOption }
+            .map { it.text().substringBefore(" (") to it.attr("value") }
+            .filter { (bookTitle, _) -> onlyTitle == null || bookTitle == onlyTitle }
+        val thumbnailUrls = loadSideBySide(books) { (_, bookOverviewUrl) -> fetchThumbnailUrl(bookOverviewUrl) }
 
+        return books.zip(thumbnailUrls) { (bookTitle, bookOverviewUrl), thumbnailUrl ->
             SManga.create().apply {
                 title = bookTitle
                 setUrlWithoutDomain(bookOverviewUrl)
                 artist = AUTHOR_KSBD
                 author = AUTHOR_KSBD
                 description = descriptionKSBD
-                thumbnail_url = fetchThumbnailUrl(bookOverviewUrl)
-                status = fetchStatusForBook(bookTitle)
+                thumbnail_url = thumbnailUrl
+                status = getStatusForBook(homePage, bookTitle)
             }
         }
     }
@@ -106,13 +115,13 @@ class KillSixBillionDemons :
      * Get the SManga status for a given book by checking if the title of the newest page contains
      * the title of the the given book.
      *
+     * @param homePage the home page of the comic, it shows the newest page
      * @param bookTitle name of the book the status should be fetched for
      * @return the status of the book (as Enum value of SManga because chapters are mangas)
      */
-    private fun fetchStatusForBook(bookTitle: String): Int {
+    private fun getStatusForBook(homePage: Document, bookTitle: String): Int {
         val bookTitleWithoutBook = bookTitle.substringAfter(": ")
-        val newestPage = client.newCall(GET(baseUrl, headers)).execute().asJsoup()
-        val postTitle = newestPage.selectFirst(".post-title")?.text() ?: ""
+        val postTitle = homePage.selectFirst(".post-title")?.text() ?: ""
         // title is "<book name> <page(s)>"
         return if (postTitle.contains(bookTitleWithoutBook, ignoreCase = true)) {
             SManga.UNKNOWN
@@ -127,7 +136,10 @@ class KillSixBillionDemons :
     override fun latestUpdatesRequest(page: Int): Request = throw UnsupportedOperationException()
 
     // ========================= Details =========================
-    override fun fetchMangaDetails(manga: SManga): Observable<SManga> = Observable.just(fetchBooksAsMangas().find { manga.title == it.title })
+    override fun fetchMangaDetails(manga: SManga): Observable<SManga> {
+        val homePage = client.newCall(GET(baseUrl, headers)).execute().asJsoup()
+        return Observable.just(fetchBooksAsMangas(homePage, manga.title).firstOrNull())
+    }
 
     override fun mangaDetailsParse(response: Response): SManga = throw UnsupportedOperationException()
 
@@ -142,7 +154,7 @@ class KillSixBillionDemons :
 
         val lastChapterIndex = allOptions.indexOfLast { !it.isBookOption }
 
-        val chapters = buildList {
+        val chapterParts = buildList<() -> List<SChapter>> {
             var foundBook = false
             var chapterIndex = 1f
 
@@ -165,20 +177,22 @@ class KillSixBillionDemons :
                     val shouldExpand = !groupEnded || (i == lastChapterIndex)
 
                     if (shouldExpand) {
-                        addAll(fetchActiveChapterPages(getUrlPath(value), chapterTitle, chapterIndex++))
+                        val chapterNumber = chapterIndex++
+                        add { fetchActiveChapterPages(getUrlPath(value), chapterTitle, chapterNumber) }
                     } else {
-                        add(
-                            SChapter.create().apply {
-                                setUrlWithoutDomain(value)
-                                name = chapterTitle
-                                chapter_number = chapterIndex++
-                                date_upload = 0L
-                            },
-                        )
+                        val chapter = SChapter.create().apply {
+                            setUrlWithoutDomain(value)
+                            name = chapterTitle
+                            chapter_number = chapterIndex++
+                            date_upload = 0L
+                        }
+                        add { listOf(chapter) }
                     }
                 }
             }
         }
+
+        val chapters = loadSideBySide(chapterParts) { it() }.flatten()
 
         return Observable.just(chapters.reversed())
     }
@@ -312,6 +326,16 @@ class KillSixBillionDemons :
     }
 
     // ========================= Helpers =========================
+
+    /**
+     * Loads something for each of the [items], at most four at the same time.
+     *
+     * @return the results in the order of the [items]
+     */
+    private fun <T, R> loadSideBySide(items: List<T>, load: (T) -> R): List<R> = items.chunked(4).flatMap { chunk ->
+        runBlocking { chunk.map { async(Dispatchers.IO) { load(it) } }.awaitAll() }
+    }
+
     private val Element.isValidOption: Boolean
         get() {
             val text = text().trim()
